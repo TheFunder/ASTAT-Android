@@ -118,6 +118,9 @@ data class ObfsParams(
     val password: String = "",
     val minPacketSize: Int? = null,
     val maxPacketSize: Int? = null,
+    val strict: Boolean? = null,
+    val backupPorts: String? = null,
+    val congestionController: String? = null,
 )
 
 @Serializable
@@ -337,6 +340,7 @@ object Formatters {
                 else -> "VLESS"
             }
             Protocol.HYSTERIA2 -> when {
+                node.obfs?.kind.equals("webrtc", ignoreCase = true) -> "HY2 · WEBRTC"
                 node.obfs?.kind.equals("gecko", ignoreCase = true) -> "HY2 GECKO"
                 node.obfs != null -> "HY2 ${node.obfs.kind.uppercase(Locale.ROOT)}"
                 else -> "HY2"

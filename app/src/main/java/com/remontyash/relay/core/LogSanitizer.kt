@@ -4,7 +4,7 @@ import com.remontyash.relay.BuildConfig
 
 object LogSanitizer {
     private val proxyUriRegex = Regex(
-        """\b(vless|hysteria2|hy2|trojan|ss|tuic|wireguard|wg|anytls|socks5|socks)://[^\s"'<>)]+""",
+        """\b(vless|hysteria2|hy2|aetheria|trojan|ss|tuic|wireguard|wg|anytls|socks5|socks)://[^\s"'<>)]+""",
         RegexOption.IGNORE_CASE,
     )
     private val httpCredsUriRegex = Regex(

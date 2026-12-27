@@ -28,7 +28,7 @@ sealed class QrPayloadResult {
 object QrCodeDecoder {
     private const val MAX_BITMAP_EDGE = 1280
     private val supportedSchemes = listOf(
-        "vless://", "hysteria2://", "hy2://", "trojan://", "ss://",
+        "vless://", "hysteria2://", "hy2://", "aetheria://", "trojan://", "ss://",
         "tuic://", "wireguard://", "wg://", "anytls://", "socks5://",
     )
 

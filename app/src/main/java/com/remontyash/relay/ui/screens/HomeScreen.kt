@@ -371,7 +371,10 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            FrostedChip(text = Formatters.protocolChip(activeNode))
+                            FrostedChip(
+                                text = Formatters.protocolChip(activeNode),
+                                accented = activeNode.obfs?.kind.equals("webrtc", ignoreCase = true),
+                            )
                             Text(
                                 text = "${activeNode.server}:${activeNode.port}",
                                 fontFamily = MonoFamily,

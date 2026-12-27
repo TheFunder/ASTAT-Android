@@ -446,7 +446,7 @@ fun ServersScreen(
                         stored.nodes.isEmpty() -> {
                             StatusStateCard(
                                 title = "Серверов пока нет",
-                                message = "Нажмите «Добавить», чтобы вставить подписку или ссылку сервера (VLESS, Hysteria2, Trojan, SS, TUIC, WG).",
+                                message = "Нажмите «Добавить», чтобы вставить подписку или ссылку сервера (VLESS, Hysteria2 / WebRTC, Trojan, SS, TUIC, WG).",
                                 kind = ErrorKind.EMPTY,
                                 icon = Icons.Default.Dns,
                                 primaryActionLabel = "Добавить сервер",
@@ -775,7 +775,10 @@ private fun ServerNodeRow(
                 if (!compact) {
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FrostedChip(text = Formatters.protocolChip(node))
+                        FrostedChip(
+                            text = Formatters.protocolChip(node),
+                            accented = node.obfs?.kind.equals("webrtc", ignoreCase = true),
+                        )
                         Text(
                             text = "${node.server}:${node.port}",
                             fontFamily = MonoFamily,
@@ -791,7 +794,7 @@ private fun ServerNodeRow(
                         text = Formatters.protocolChip(node),
                         fontFamily = MonoFamily,
                         fontSize = 9.5.sp,
-                        color = colors.textMuted,
+                        color = if (node.obfs?.kind.equals("webrtc", ignoreCase = true)) colors.accent else colors.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

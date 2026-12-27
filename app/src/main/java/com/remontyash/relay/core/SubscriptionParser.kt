@@ -326,7 +326,7 @@ object SubscriptionParser {
         val device = if (sendDeviceIdentity) resolveDeviceIdentity(context) else null
         val coreVer = runCatching { com.github.kr328.clash.core.CitrusEngine.coreVersion() }
             .getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "citrus"
-        val nativeAstatUa = "ASTAT/${AppBrand.RELEASE_VERSION}/Android (citrus/$coreVer)"
+        val nativeAstatUa = "ASTAT/${AppBrand.RELEASE_VERSION}/Android (citrus/$coreVer; webrtc)"
         val attempts = listOf(
             nativeAstatUa to true,
             AppBrand.userAgent(AppBrand.RELEASE_VERSION) to false,
@@ -722,12 +722,18 @@ object SubscriptionParser {
                             password = obj["obfs-password"]?.asStr().orEmpty(),
                             minPacketSize = obj["obfs-min-packet-size"]?.asInt(),
                             maxPacketSize = obj["obfs-max-packet-size"]?.asInt(),
+                            strict = obj["obfs-strict"]?.asBool(),
+                            backupPorts = obj["backup-ports"]?.asStr()?.takeIf { it.isNotBlank() },
+                            congestionController = obj["congestion-controller"]?.asStr()?.takeIf { it.isNotBlank() },
                         )
                     }
                     is JsonObject -> obfsEl["type"]?.asStr()?.takeIf { it.isNotEmpty() }?.let { kind ->
                         ObfsParams(
                             kind = kind.lowercase(Locale.ROOT),
                             password = obfsEl["password"]?.asStr().orEmpty(),
+                            strict = obfsEl["strict"]?.asBool(),
+                            backupPorts = obj["backup-ports"]?.asStr()?.takeIf { it.isNotBlank() },
+                            congestionController = obj["congestion-controller"]?.asStr()?.takeIf { it.isNotBlank() },
                         )
                     }
                     else -> null
@@ -928,7 +934,7 @@ object SubscriptionParser {
         val lower = trimmed.lowercase(Locale.ROOT)
         return when {
             lower.startsWith("vless://") -> parseVlessUri(trimmed, group)
-            lower.startsWith("hysteria2://") || lower.startsWith("hy2://") -> parseHy2Uri(trimmed, group)
+            lower.startsWith("hysteria2://") || lower.startsWith("hy2://") || lower.startsWith("aetheria://") -> parseHy2Uri(trimmed, group)
             lower.startsWith("trojan://") -> parseTrojanUri(trimmed, group)
             lower.startsWith("ss://") -> parseSsUri(trimmed, group)
             lower.startsWith("tuic://") -> parseTuicUri(trimmed, group)
@@ -1084,13 +1090,27 @@ object SubscriptionParser {
         val cc = detectCountryCode(rawName)
         val name = Formatters.cleanNodeName(rawName, cc)
         val q = p.query
+        val isAetheria = raw.startsWith("aetheria://", ignoreCase = true)
         val obfs = q["obfs"]?.takeIf { it.isNotEmpty() && !it.equals("none", true) }?.let { kind ->
             ObfsParams(
                 kind = kind.lowercase(Locale.ROOT),
                 password = q["obfs-password"].orEmpty(),
                 minPacketSize = q["obfs-min-packet-size"]?.toIntOrNull(),
                 maxPacketSize = q["obfs-max-packet-size"]?.toIntOrNull(),
+                strict = q["obfs-strict"]?.let { it == "1" || it.equals("true", true) },
+                backupPorts = q["backup-ports"]?.takeIf { it.isNotBlank() },
+                congestionController = q["congestion-controller"]?.takeIf { it.isNotBlank() },
             )
+        } ?: if (isAetheria) {
+            ObfsParams(
+                kind = "webrtc",
+                password = q["obfs-password"].orEmpty(),
+                strict = q["obfs-strict"]?.let { it == "1" || it.equals("true", true) } ?: true,
+                backupPorts = q["backup-ports"]?.takeIf { it.isNotBlank() },
+                congestionController = q["congestion-controller"]?.takeIf { it.isNotBlank() } ?: "smart-brutal",
+            )
+        } else {
+            null
         }
         val alpn = q["alpn"]?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
             ?.takeIf { it.isNotEmpty() } ?: listOf("h3")

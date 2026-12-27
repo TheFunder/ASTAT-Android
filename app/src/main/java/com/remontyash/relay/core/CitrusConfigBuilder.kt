@@ -84,6 +84,8 @@ object CitrusConfigBuilder {
         "down",
         "obfs",
         "obfs-password",
+        "obfs-strict",
+        "backup-ports",
         "obfs-min-packet-size",
         "obfs-max-packet-size",
         "auth-str",
@@ -599,6 +601,9 @@ object CitrusConfigBuilder {
                 node.obfs?.let { obfs ->
                     m["obfs"] = JsonPrimitive(obfs.kind)
                     if (obfs.password.isNotEmpty()) m["obfs-password"] = JsonPrimitive(obfs.password)
+                    obfs.strict?.let { m["obfs-strict"] = JsonPrimitive(it) }
+                    obfs.backupPorts?.takeIf { PORTS_VALUE_REGEX.matches(it) }?.let { m["backup-ports"] = JsonPrimitive(it) }
+                    obfs.congestionController?.takeIf { it.isNotBlank() }?.let { m["congestion-controller"] = JsonPrimitive(it) }
                     obfs.minPacketSize?.let { m["obfs-min-packet-size"] = JsonPrimitive(it) }
                     obfs.maxPacketSize?.let { m["obfs-max-packet-size"] = JsonPrimitive(it) }
                 }
