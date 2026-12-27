@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $false)]
     [string]$FossGolangDir = "",
     [string]$NdkDir = "$env:LOCALAPPDATA\Android\Sdk\ndk\28.2.13676358",
@@ -10,6 +10,13 @@ if ([string]::IsNullOrWhiteSpace($FossGolangDir)) {
 }
 
 $ErrorActionPreference = "Stop"
+$TunGo = Join-Path (Split-Path -Parent (Split-Path -Parent $FossGolangDir)) "main\golang\native\tun.go"
+if (Test-Path $TunGo) {
+    $tunText = Get-Content -Raw $TunGo
+    if ($tunText -notmatch "func startTun\(fd C\.int,\s*stack,\s*gateway,\s*portal,\s*dns C\.c_string,\s*callback unsafe\.Pointer\)") {
+        throw "ABI mismatch guard: $TunGo startTun must use the 6-arg signature matching prebuilt libbridge.so (fd, stack, gateway, portal, dns, callback) — otherwise calling startTun segfaults dereferencing callback as C.c_string congestion."
+    }
+}
 $AbiList = $Abis.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
 $RootDir = Split-Path -Parent $PSScriptRoot
 $JniDir = Join-Path $RootDir "citrus-core\src\main\jniLibs"

@@ -1,5 +1,7 @@
 package com.remontyash.relay
 
+import com.github.kr328.clash.core.bridge.Bridge
+import com.github.kr328.clash.core.bridge.TunInterface
 import com.remontyash.relay.core.CitrusConfigBuilder
 import com.remontyash.relay.core.LogSanitizer
 import com.remontyash.relay.core.SubscriptionParser
@@ -87,5 +89,24 @@ class WebRtcRegressionTest {
         val raw = "connect failed for aetheria://supersecret123@185.190.52.76:3478/?sni=example.com#FI"
         val clean = LogSanitizer.redact(raw)
         assertFalse(clean.contains("supersecret123"))
+    }
+
+    @Test
+    fun bridgeNativeStartTunKeepsSixArgAbi() {
+        val method = Bridge::class.java.declaredMethods.firstOrNull { it.name == "nativeStartTun" }
+        assertNotNull("Bridge.nativeStartTun must exist", method)
+        val params = method!!.parameterTypes.toList()
+        assertEquals(
+            "nativeStartTun must keep 6-arg ABI matching prebuilt libbridge.so and libclash.so",
+            listOf(
+                Int::class.javaPrimitiveType,
+                String::class.java,
+                String::class.java,
+                String::class.java,
+                String::class.java,
+                TunInterface::class.java,
+            ),
+            params,
+        )
     }
 }
