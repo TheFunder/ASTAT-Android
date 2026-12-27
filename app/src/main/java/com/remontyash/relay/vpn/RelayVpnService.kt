@@ -169,7 +169,6 @@ class RelayVpnService : VpnService() {
                         perfProfile = stored.settings.perfProfile,
                         useMrsRules = stored.settings.useMrsRules,
                         hasLocalRuMrs = hasLocalRuMrsFiles(this@RelayVpnService),
-                        proxyChains = stored.settings.proxyChains,
                     )
                 } catch (e: Exception) {
                     appendLog("ERROR", "Always-On ASTAT: ошибка профиля — ${e.message}")

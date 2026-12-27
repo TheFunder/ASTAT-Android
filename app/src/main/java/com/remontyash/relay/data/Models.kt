@@ -64,12 +64,24 @@ enum class PerfProfile(val id: String, val label: String, val subtitle: String) 
 }
 
 @Serializable
-data class ProxyChain(
-    val id: String,
-    val name: String,
-    val entryNodeId: String,
-    val exitNodeId: String,
-)
+enum class ServerSortMode(val id: String, val label: String) {
+    DEFAULT("default", "Обычный"),
+    PING("ping", "Пинг"),
+    NAME("name", "Имя"),
+    PROTOCOL("protocol", "Протокол"),
+}
+
+@Serializable
+enum class BackdropShape(val id: String, val label: String, val shaderIndex: Float) {
+    RINGS("rings", "Кольца", 0f),
+    TORUS("torus", "Тор", 1f),
+    MOBIUS("mobius", "Мёбиус", 2f),
+    SPHERE("sphere", "Сфера", 3f),
+    CUBE("cube", "Куб", 4f),
+    CAPSULE("capsule", "Капсулы", 5f),
+    WAVE("wave", "Волна", 6f),
+    CRYSTAL("crystal", "Кристалл", 7f),
+}
 
 data class ConnectionItem(
     val id: String,
@@ -204,7 +216,9 @@ data class AppSettings(
     val compactServerList: Boolean = false,
     val perfProfile: PerfProfile = PerfProfile.BALANCED,
     val useMrsRules: Boolean = true,
-    val proxyChains: List<ProxyChain> = emptyList(),
+    val serverSortMode: String = ServerSortMode.DEFAULT.id,
+    val backdropShape: BackdropShape = BackdropShape.RINGS,
+    val rgbRibbonStrength: Int = 45,
 )
 
 @Serializable

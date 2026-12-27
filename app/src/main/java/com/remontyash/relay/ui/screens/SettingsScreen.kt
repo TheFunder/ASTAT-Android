@@ -117,6 +117,7 @@ import com.remontyash.relay.data.Formatters
 import com.remontyash.relay.data.GeoDatabaseStatus
 import com.remontyash.relay.data.GraphicsQuality
 import com.remontyash.relay.data.LogEntry
+import com.remontyash.relay.data.BackdropShape
 import com.remontyash.relay.data.PerfProfile
 import com.remontyash.relay.data.RoutingMode
 import com.remontyash.relay.data.StoredRelayState
@@ -195,6 +196,8 @@ fun SettingsScreen(
     onSetOpticalUiEnabled: (Boolean) -> Unit = {},
     onSetFluteStrength: (Int) -> Unit = {},
     onSetBackdropPreset: (BackdropPreset) -> Unit,
+    onSetBackdropShape: (BackdropShape) -> Unit = {},
+    onSetRgbRibbonStrength: (Int) -> Unit = {},
     onSetBackdropIntensity: (Int) -> Unit,
     onSetBackdropHueShift: (Int) -> Unit,
     onSetBackdropSaturation: (Int) -> Unit,
@@ -378,11 +381,57 @@ fun SettingsScreen(
 
                                 Spacer(Modifier.height(14.dp))
 
+                                if (s.opticalUiEnabled) {
+                                    SectionLabel("3D-фигура фона")
+                                    Spacer(Modifier.height(6.dp))
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                                    ) {
+                                        BackdropShape.entries.forEach { shape ->
+                                            val active = s.backdropShape == shape
+                                            val chipShape = RoundedCornerShape(13.dp)
+                                            val chipBg by animateColorAsState(
+                                                targetValue = if (active) colors.rowSelected else colors.card2,
+                                                animationSpec = AstatMotion.effectsFast(),
+                                                label = "shp_bg",
+                                            )
+                                            val chipBorder by animateColorAsState(
+                                                targetValue = if (active) colors.accent.copy(alpha = 0.58f) else colors.glassBorder,
+                                                animationSpec = AstatMotion.effectsFast(),
+                                                label = "shp_border",
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(chipShape)
+                                                    .background(chipBg)
+                                                    .border(BorderStroke(0.75.dp, chipBorder), chipShape)
+                                                    .bounceClickable(scaleTarget = 0.96f, hapticKind = HapticKind.TICK) {
+                                                        onSetBackdropShape(shape)
+                                                    }
+                                                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                                            ) {
+                                                Text(
+                                                    text = shape.label,
+                                                    fontFamily = GolosFamily,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (active) colors.text1 else colors.text2,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(14.dp))
+                                }
+
                                 val isCustomTuning = s.backdropIntensity != 90 ||
                                     s.backdropSaturation != 105 ||
                                     s.backdropHueShift != 0 ||
                                     s.backdropSpeed != 100 ||
-                                    s.fluteStrength != 88
+                                    s.fluteStrength != 88 ||
+                                    s.rgbRibbonStrength != 45
 
                                 FrostedNested(radius = 16.dp, contentPadding = PaddingValues(12.dp)) {
                                     Row(
@@ -407,46 +456,20 @@ fun SettingsScreen(
                                     }
                                     Spacer(Modifier.height(8.dp))
 
-                                    TuningSliderRow(
-                                        label = "Выразительность фона",
-                                        valueText = "${s.backdropIntensity}%",
-                                        value = s.backdropIntensity.toFloat(),
-                                        valueRange = 35f..100f,
-                                        onValueChange = { next ->
-                                            val rounded = next.roundToInt()
-                                            if (rounded != s.backdropIntensity) {
-                                                if (rounded % 5 == 0) haptics.sliderStep(view)
-                                                onSetBackdropIntensity(rounded)
-                                            }
-                                        },
-                                    )
-                                    TuningSliderRow(
-                                        label = "Насыщенность",
-                                        valueText = "${s.backdropSaturation}%",
-                                        value = s.backdropSaturation.toFloat(),
-                                        valueRange = 40f..150f,
-                                        onValueChange = { next ->
-                                            val rounded = next.roundToInt()
-                                            if (rounded != s.backdropSaturation) {
-                                                if (rounded % 5 == 0) haptics.sliderStep(view)
-                                                onSetBackdropSaturation(rounded)
-                                            }
-                                        },
-                                    )
-                                    TuningSliderRow(
-                                        label = "Сдвиг оттенка",
-                                        valueText = if (s.backdropHueShift > 0) "+${s.backdropHueShift}°" else "${s.backdropHueShift}°",
-                                        value = s.backdropHueShift.toFloat(),
-                                        valueRange = -180f..180f,
-                                        onValueChange = { next ->
-                                            val rounded = next.roundToInt()
-                                            if (rounded != s.backdropHueShift) {
-                                                if (rounded % 15 == 0) haptics.sliderStep(view)
-                                                onSetBackdropHueShift(rounded)
-                                            }
-                                        },
-                                    )
                                     if (s.opticalUiEnabled) {
+                                        TuningSliderRow(
+                                            label = "RGB-лента внутри",
+                                            valueText = if (s.rgbRibbonStrength == 0) "Выкл" else "${s.rgbRibbonStrength}%",
+                                            value = s.rgbRibbonStrength.toFloat(),
+                                            valueRange = 0f..100f,
+                                            onValueChange = { next ->
+                                                val rounded = next.roundToInt()
+                                                if (rounded != s.rgbRibbonStrength) {
+                                                    if (rounded % 5 == 0) haptics.sliderStep(view)
+                                                    onSetRgbRibbonStrength(rounded)
+                                                }
+                                            },
+                                        )
                                         TuningSliderRow(
                                             label = "Рифление стекла",
                                             valueText = "${s.fluteStrength}%",

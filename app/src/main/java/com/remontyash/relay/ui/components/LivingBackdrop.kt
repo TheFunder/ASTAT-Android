@@ -38,6 +38,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.remontyash.relay.data.BackdropPreset
+import com.remontyash.relay.data.BackdropShape
 import com.remontyash.relay.data.GraphicsQuality
 import com.remontyash.relay.ui.theme.AstatMotion
 import com.remontyash.relay.ui.theme.GlassBackdropPalette
@@ -107,6 +108,8 @@ fun GlassSculptureBackdrop(
     speed: Int = 100,
     opticalV2: Boolean = false,
     connecting: Boolean = false,
+    backdropShape: BackdropShape = BackdropShape.RINGS,
+    rgbRibbonStrength: Int = 45,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current
@@ -119,10 +122,26 @@ fun GlassSculptureBackdrop(
     val midCol by animateColorAsState(targetPalette.orbMid, AstatMotion.themeMorph(), label = "gb_mid")
     val crownCol by animateColorAsState(targetPalette.orbCrown, AstatMotion.themeMorph(), label = "gb_crown")
     val bloomCol by animateColorAsState(targetPalette.orbBloom, AstatMotion.themeMorph(), label = "gb_bloom")
-    val connBlend by animateFloatAsState(if (connected) 1f else 0f, tween(820), label = "gb_conn")
+    // 5-second temporary emerald tint on Connected, then smoothly fades back to the chosen preset!
+    var showConnectedGreen by remember { mutableStateOf(false) }
+    LaunchedEffect(connected) {
+        if (connected) {
+            showConnectedGreen = true
+            delay(5000L)
+            showConnectedGreen = false
+        } else {
+            showConnectedGreen = false
+        }
+    }
+    val connBlend by animateFloatAsState(if (showConnectedGreen) 1f else 0f, tween(900), label = "gb_conn")
     val connectingBlend by animateFloatAsState(if (connecting) 1f else 0f, tween(760), label = "gb_connecting")
     val darkBlend by animateFloatAsState(if (dark) 1f else 0f, AstatMotion.themeMorph(), label = "gb_dark")
     val shapeSeed by animateFloatAsState(targetPalette.shapeSeed, AstatMotion.themeMorph(), label = "gb_seed")
+    val rgbRibbonBlend by animateFloatAsState(
+        targetValue = (rgbRibbonStrength.coerceIn(0, 100) / 100f),
+        animationSpec = tween(220),
+        label = "gb_rgb",
+    )
     val intensityBlend by animateFloatAsState(
         targetValue = (intensity.coerceIn(35, 100) / 100f),
         animationSpec = tween(220),
@@ -225,7 +244,16 @@ fun GlassSculptureBackdrop(
         val intSize = IntSize(size.width.toInt(), size.height.toInt())
         if (intSize.width <= 0 || intSize.height <= 0) return@Canvas
 
-        backdropState.sourceLayer.record(size = intSize) {
+        val srcScale = when {
+            !opticalV2 -> 1f
+            graphicsQuality == GraphicsQuality.HIGH -> 1f
+            else -> 0.75f
+        }
+        val srcSize = IntSize(
+            (intSize.width * srcScale).toInt().coerceAtLeast(1),
+            (intSize.height * srcScale).toInt().coerceAtLeast(1),
+        )
+        backdropState.sourceLayer.record(size = srcSize) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader != null && agslBrush != null) {
                 drawAgslSculpture(
                     shader = agslShader,
@@ -237,9 +265,11 @@ fun GlassSculptureBackdrop(
                     opticalV2 = opticalV2,
                     intensityBlend = intensityBlend,
                     shapeSeed = shapeSeed,
+                    shapeId = backdropShape.shaderIndex,
+                    rgbRibbon = rgbRibbonBlend,
                     timeSec = t,
                     rippleProgress = rp,
-                    rippleOrigin = rippleOrigin,
+                    rippleOrigin = if (srcScale < 0.99f) rippleOrigin * srcScale else rippleOrigin,
                 )
             } else {
                 drawCanvasSculpture(
@@ -250,23 +280,31 @@ fun GlassSculptureBackdrop(
                     shapeSeed = shapeSeed,
                     timeSec = t,
                     rippleProgress = rp,
-                    rippleOrigin = rippleOrigin,
+                    rippleOrigin = if (srcScale < 0.99f) rippleOrigin * srcScale else rippleOrigin,
                     diffused = false,
                 )
             }
         }
 
-        drawLayer(backdropState.sourceLayer)
+        if (srcScale < 0.99f) {
+            val inv = 1f / srcScale
+            scale(scaleX = inv, scaleY = inv, pivot = Offset.Zero) {
+                drawLayer(backdropState.sourceLayer)
+            }
+        } else {
+            drawLayer(backdropState.sourceLayer)
+        }
 
         if (graphicsQuality != GraphicsQuality.LITE) {
             val blurSize = IntSize(
                 (intSize.width * blurScale).toInt().coerceAtLeast(1),
                 (intSize.height * blurScale).toInt().coerceAtLeast(1),
             )
+            val layerToBlurScale = blurScale / srcScale
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurEffect != null) {
                 backdropState.blurredLayer.renderEffect = blurEffect
                 backdropState.blurredLayer.record(size = blurSize) {
-                    scale(scaleX = blurScale, scaleY = blurScale, pivot = Offset.Zero) {
+                    scale(scaleX = layerToBlurScale, scaleY = layerToBlurScale, pivot = Offset.Zero) {
                         drawLayer(backdropState.sourceLayer)
                     }
                 }
@@ -315,6 +353,8 @@ private fun DrawScope.drawAgslSculpture(
     opticalV2: Boolean,
     intensityBlend: Float,
     shapeSeed: Float,
+    shapeId: Float,
+    rgbRibbon: Float,
     timeSec: Float,
     rippleProgress: Float,
     rippleOrigin: Offset,
@@ -329,6 +369,8 @@ private fun DrawScope.drawAgslSculpture(
     shader.setFloatUniform("uConnected", connectedBlend)
     if (opticalV2) {
         shader.setFloatUniform("uConnecting", connectingBlend)
+        shader.setFloatUniform("uShapeId", shapeId)
+        shader.setFloatUniform("uRgbRibbon", rgbRibbon)
     }
     shader.setFloatUniform("uDark", darkBlend)
     shader.setFloatUniform("uIntensity", intensityBlend)

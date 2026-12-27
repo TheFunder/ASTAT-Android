@@ -2,7 +2,6 @@ package com.remontyash.relay.core
 
 import com.remontyash.relay.data.PerfProfile
 import com.remontyash.relay.data.Protocol
-import com.remontyash.relay.data.ProxyChain
 import com.remontyash.relay.data.RoutingMode
 import com.remontyash.relay.data.ServerNode
 import kotlinx.serialization.json.Json
@@ -228,44 +227,6 @@ object CitrusConfigBuilder {
         )
     }
 
-    /**
-     * Validates a multi-hop proxy chain, rejecting self-loops, missing nodes,
-     * duplicate edges, and cycles in the existing chain graph.
-     * Returns an error message string on failure, or `null` when valid.
-     */
-    fun validateProxyChain(
-        name: String,
-        entryNodeId: String,
-        exitNodeId: String,
-        existingNodeIds: Set<String>,
-        existingChains: List<ProxyChain>,
-    ): String? {
-        if (name.trim().isEmpty()) return "Укажите название цепочки"
-        if (entryNodeId.isBlank() || exitNodeId.isBlank()) return "Выберите оба сервера цепочки"
-        if (entryNodeId == exitNodeId) return "Вход и выход цепочки должны различаться"
-        if (entryNodeId !in existingNodeIds || exitNodeId !in existingNodeIds) {
-            return "Один из выбранных серверов не найден"
-        }
-        if (existingChains.any { it.entryNodeId == entryNodeId && it.exitNodeId == exitNodeId }) {
-            return "Такая цепочка уже существует"
-        }
-        // Detect directed cycle: adding entry -> exit creates a cycle if exit can already reach entry.
-        val adj = HashMap<String, MutableList<String>>()
-        for (c in existingChains) {
-            adj.getOrPut(c.entryNodeId) { mutableListOf() }.add(c.exitNodeId)
-        }
-        val stack = ArrayDeque<String>()
-        val visited = HashSet<String>()
-        stack.addLast(exitNodeId)
-        while (stack.isNotEmpty()) {
-            val cur = stack.removeLast()
-            if (cur == entryNodeId) return "Цепочка образует цикл маршрутизации"
-            if (!visited.add(cur)) continue
-            adj[cur]?.forEach { stack.addLast(it) }
-        }
-        return null
-    }
-
     fun buildConfig(
         selected: ServerNode,
         allNodes: List<ServerNode>,
@@ -284,7 +245,6 @@ object CitrusConfigBuilder {
         perfProfile: PerfProfile = PerfProfile.BALANCED,
         useMrsRules: Boolean = true,
         hasLocalRuMrs: Boolean = false,
-        proxyChains: List<ProxyChain> = emptyList(),
     ): BuiltCitrusConfig {
         val ordered = buildList {
             add(selected)
@@ -324,32 +284,6 @@ object CitrusConfigBuilder {
 
         require(proxiesList.isNotEmpty()) {
             "В профиле нет поддерживаемых серверов (vmess не поддерживается)"
-        }
-
-        // Emit validated multi-hop ProxyChain entries using dialer-proxy (cycle-guarded).
-        val acceptedChains = mutableListOf<ProxyChain>()
-        for (chain in proxyChains) {
-            if (validateProxyChain(chain.name, chain.entryNodeId, chain.exitNodeId, nodeById.keys, acceptedChains) != null) {
-                continue
-            }
-            val entryName = idToName[chain.entryNodeId] ?: continue
-            val exitNode = nodeById[chain.exitNodeId] ?: continue
-            val baseChainName = chain.name.trim()
-            var candidate = baseChainName
-            var suffix = 2
-            while (!usedNamesLower.add(candidate.lowercase(Locale.ROOT))) {
-                candidate = "$baseChainName #$suffix"
-                suffix++
-            }
-            val baseObj = nodeToProxyObject(exitNode, candidate, rejectInsecureTls = rejectInsecureTls)
-            val chainMap = linkedMapOf<String, JsonElement>()
-            chainMap.putAll(baseObj)
-            chainMap["name"] = JsonPrimitive(candidate)
-            chainMap["dialer-proxy"] = JsonPrimitive(entryName)
-            proxiesList.add(JsonObject(chainMap))
-            proxyNames.add(JsonPrimitive(candidate))
-            idToName[chain.id] = candidate
-            acceptedChains.add(chain)
         }
 
         val useMrsActive = useMrsRules && hasLocalRuMrs

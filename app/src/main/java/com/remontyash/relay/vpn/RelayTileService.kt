@@ -92,7 +92,6 @@ class RelayTileService : TileService() {
                                 perfProfile = stored.settings.perfProfile,
                                 useMrsRules = stored.settings.useMrsRules,
                                 hasLocalRuMrs = RelayVpnService.hasLocalRuMrsFiles(this@RelayTileService),
-                                proxyChains = stored.settings.proxyChains,
                             )
                         } catch (_: Exception) {
                             launch(Dispatchers.Main.immediate) { openApp() }

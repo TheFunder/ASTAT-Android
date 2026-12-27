@@ -38,7 +38,8 @@ import com.remontyash.relay.data.InstalledAppInfo
 import com.remontyash.relay.data.LeakAuditResult
 import com.remontyash.relay.data.MinigameRecords
 import com.remontyash.relay.data.PerfProfile
-import com.remontyash.relay.data.ProxyChain
+import com.remontyash.relay.data.BackdropShape
+import com.remontyash.relay.data.ServerSortMode
 import com.remontyash.relay.data.RelayRepository
 import com.remontyash.relay.data.RoutingMode
 import com.remontyash.relay.data.ServerNode
@@ -324,8 +325,24 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     fun setBackdropSpeed(speed: Int) = updateSettings(debounced = true) {
         it.copy(backdropSpeed = speed.coerceIn(0, 250))
     }
+    fun setBackdropShape(shape: BackdropShape) = updateSettings {
+        it.copy(backdropShape = shape)
+    }
+    fun setRgbRibbonStrength(strength: Int) = updateSettings(debounced = true) {
+        it.copy(rgbRibbonStrength = strength.coerceIn(0, 100))
+    }
+    fun setServerSortMode(mode: ServerSortMode) = updateSettings {
+        it.copy(serverSortMode = mode.id)
+    }
     fun resetBackdropTuning() = updateSettings {
-        it.copy(backdropIntensity = 90, backdropHueShift = 0, backdropSaturation = 105, backdropSpeed = 100, fluteStrength = 88)
+        it.copy(
+            backdropIntensity = 90,
+            backdropHueShift = 0,
+            backdropSaturation = 105,
+            backdropSpeed = 100,
+            fluteStrength = 88,
+            rgbRibbonStrength = 45,
+        )
     }
     fun setHapticsEnabled(enabled: Boolean) = updateSettings { it.copy(hapticsEnabled = enabled) }
     fun setGraphicsQuality(quality: GraphicsQuality) {
@@ -338,40 +355,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setPerfProfile(profile: PerfProfile) = updateTunnelSetting { it.copy(perfProfile = profile) }
     fun setUseMrsRules(enabled: Boolean) = updateTunnelSetting { it.copy(useMrsRules = enabled) }
-
-    fun addProxyChain(name: String, entryNodeId: String, exitNodeId: String): Boolean {
-        val st = _storedState.value
-        val nodeIds = st.nodes.mapTo(HashSet()) { it.id }
-        val err = CitrusConfigBuilder.validateProxyChain(
-            name = name,
-            entryNodeId = entryNodeId,
-            exitNodeId = exitNodeId,
-            existingNodeIds = nodeIds,
-            existingChains = st.settings.proxyChains,
-        )
-        if (err != null) {
-            _bannerMessage.value = err
-            return false
-        }
-        val chain = ProxyChain(
-            id = "chain-${UUID.randomUUID().toString().take(8)}",
-            name = name.trim(),
-            entryNodeId = entryNodeId,
-            exitNodeId = exitNodeId,
-        )
-        updateTunnelSetting { it.copy(proxyChains = it.proxyChains + chain) }
-        return true
-    }
-
-    fun deleteProxyChain(chainId: String) {
-        updateTunnelSetting { s ->
-            val nextSelected = if (s.selectedServerId == chainId) null else s.selectedServerId
-            s.copy(
-                proxyChains = s.proxyChains.filterNot { it.id == chainId },
-                selectedServerId = nextSelected,
-            )
-        }
-    }
 
     fun refreshConnections() {
         if (runtimeState.value.connectionState != ConnectionState.Connected) {
@@ -1027,7 +1010,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             perfProfile = st.settings.perfProfile,
             useMrsRules = st.settings.useMrsRules,
             hasLocalRuMrs = RelayVpnService.hasLocalRuMrsFiles(getApplication()),
-            proxyChains = st.settings.proxyChains,
         )
 
     private fun startVpnWithNode(selected: ServerNode) {

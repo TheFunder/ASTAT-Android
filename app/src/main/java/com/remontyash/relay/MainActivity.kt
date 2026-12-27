@@ -281,6 +281,8 @@ class MainActivity : ComponentActivity() {
                                     hueShift = stored.settings.backdropHueShift,
                                     saturation = stored.settings.backdropSaturation,
                                     speed = stored.settings.backdropSpeed,
+                                    backdropShape = stored.settings.backdropShape,
+                                    rgbRibbonStrength = stored.settings.rgbRibbonStrength,
                                 )
 
                                 val tabOrder = remember { listOf("home", "servers", "traffic", "settings") }
@@ -358,10 +360,7 @@ class MainActivity : ComponentActivity() {
                                                 onTestAllDelays = { viewModel.testAllDelays() },
                                                 onToggleCompactList = { viewModel.setCompactServerList(it) },
                                                 onConnectFastest = { viewModel.connectToFastest() },
-                                                onAddProxyChain = { name, entryId, exitId ->
-                                                    viewModel.addProxyChain(name, entryId, exitId)
-                                                },
-                                                onDeleteProxyChain = { viewModel.deleteProxyChain(it) },
+                                                onSetServerSortMode = { viewModel.setServerSortMode(it) },
                                             )
                                             "traffic" -> TrafficScreen(
                                                 stored = stored,
@@ -387,6 +386,8 @@ class MainActivity : ComponentActivity() {
                                                 onSetOpticalUiEnabled = { viewModel.setOpticalUiEnabled(it) },
                                                 onSetFluteStrength = { viewModel.setFluteStrength(it) },
                                                 onSetBackdropPreset = { viewModel.setBackdropPreset(it) },
+                                                onSetBackdropShape = { viewModel.setBackdropShape(it) },
+                                                onSetRgbRibbonStrength = { viewModel.setRgbRibbonStrength(it) },
                                                 onSetBackdropIntensity = { viewModel.setBackdropIntensity(it) },
                                                 onSetBackdropHueShift = { viewModel.setBackdropHueShift(it) },
                                                 onSetBackdropSaturation = { viewModel.setBackdropSaturation(it) },
