@@ -247,6 +247,7 @@ object CitrusConfigBuilder {
         perfProfile: PerfProfile = PerfProfile.BALANCED,
         useMrsRules: Boolean = true,
         hasLocalRuMrs: Boolean = false,
+        vkTurnLocalPort: Int? = null,
     ): BuiltCitrusConfig {
         val ordered = buildList {
             add(selected)
@@ -268,6 +269,7 @@ object CitrusConfigBuilder {
                     ?.let { (it as? JsonPrimitive)?.content }
             }
             if (rawType.equals("vmess", ignoreCase = true)) continue
+            if (node.turn != null && node.id != selected.id) continue
 
             val baseName = node.name.trim().ifEmpty { "${node.server}:${node.port}" }
             var candidate = baseName
@@ -276,7 +278,7 @@ object CitrusConfigBuilder {
                 candidate = "$baseName #$suffix"
                 suffix++
             }
-            proxiesList.add(nodeToProxyObject(node, candidate, rejectInsecureTls = rejectInsecureTls))
+            proxiesList.add(nodeToProxyObject(node, candidate, rejectInsecureTls = rejectInsecureTls, vkTurnLocalPort = vkTurnLocalPort))
             val nameEl = JsonPrimitive(candidate)
             proxyNames.add(nameEl)
             autoNodeNames.add(nameEl)
@@ -555,6 +557,7 @@ object CitrusConfigBuilder {
         node: ServerNode,
         uniqueName: String,
         rejectInsecureTls: Boolean = false,
+        vkTurnLocalPort: Int? = null,
     ): JsonObject {
         node.rawProxyConfigJson?.let { raw ->
             runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()?.let { parsed ->
@@ -687,8 +690,19 @@ object CitrusConfigBuilder {
             }
             Protocol.WIREGUARD -> {
                 m["type"] = JsonPrimitive("wireguard")
+                val turn = node.turn
+                if (turn != null) {
+                    m["server"] = JsonPrimitive("127.0.0.1")
+                    m["port"] = JsonPrimitive(vkTurnLocalPort ?: node.port)
+                    m["ip"] = JsonPrimitive(turn.innerIp.substringBefore("/").ifBlank { "10.66.66.2" })
+                    m["mtu"] = JsonPrimitive(turn.mtu.coerceIn(1280, 1420))
+                    m["dns"] = JsonArray(listOf(JsonPrimitive("1.1.1.1"), JsonPrimitive("8.8.8.8")))
+                    val pub = turn.innerPublicKey.ifBlank { node.reality?.publicKey.orEmpty() }
+                    if (pub.isNotEmpty()) m["public-key"] = JsonPrimitive(pub)
+                } else {
+                    node.reality?.publicKey?.takeIf { it.isNotEmpty() }?.let { m["public-key"] = JsonPrimitive(it) }
+                }
                 m["private-key"] = JsonPrimitive(node.credential)
-                node.reality?.publicKey?.takeIf { it.isNotEmpty() }?.let { m["public-key"] = JsonPrimitive(it) }
                 m["remote-dns-resolve"] = JsonPrimitive(true)
             }
             Protocol.ANYTLS -> {

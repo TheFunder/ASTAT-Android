@@ -133,6 +133,20 @@ data class TransportParams(
 )
 
 @Serializable
+data class TurnParams(
+    val source: String = "wb", // "wb" | "vk"
+    val link: String = "",
+    val peerType: String = "proxy_v2",
+    val streams: Int = 4,
+    val transport: String = "tcp", // "tcp" | "udp"
+    val mtu: Int = 1280,
+    val watchdogSec: Int = 5,
+    val innerProtocol: String = "wg", // "wg" | "hy2"
+    val innerPublicKey: String = "",
+    val innerIp: String = "10.66.66.2/32",
+)
+
+@Serializable
 data class ServerNode(
     val id: String,
     val name: String,
@@ -153,6 +167,7 @@ data class ServerNode(
     val pinSha256: String? = null,
     val reality: RealityParams? = null,
     val obfs: ObfsParams? = null,
+    val turn: TurnParams? = null,
     val upMbps: Int? = null,
     val downMbps: Int? = null,
     val transport: TransportParams = TransportParams(),
@@ -352,7 +367,11 @@ object Formatters {
             }
             Protocol.SHADOWSOCKS -> "SS"
             Protocol.TUIC -> "TUIC"
-            Protocol.WIREGUARD -> "WG"
+            Protocol.WIREGUARD -> when {
+                node.turn?.source.equals("vk", ignoreCase = true) -> "VK · TURN"
+                node.turn != null -> "WB · TURN"
+                else -> "WG"
+            }
             Protocol.ANYTLS -> "ANYTLS"
             Protocol.SOCKS5 -> "SOCKS5"
             Protocol.HTTP -> "HTTP"

@@ -5,6 +5,7 @@ import android.os.Build
 import android.provider.Settings
 import com.remontyash.relay.data.Formatters
 import com.remontyash.relay.data.ObfsParams
+import com.remontyash.relay.data.TurnParams
 import com.remontyash.relay.data.Protocol
 import com.remontyash.relay.data.RealityParams
 import com.remontyash.relay.data.ServerNode
@@ -939,6 +940,7 @@ object SubscriptionParser {
             lower.startsWith("ss://") -> parseSsUri(trimmed, group)
             lower.startsWith("tuic://") -> parseTuicUri(trimmed, group)
             lower.startsWith("wireguard://") || lower.startsWith("wg://") -> parseWireguardUri(trimmed, group)
+            lower.startsWith("vkturn://") || lower.startsWith("turn://") -> parseVkTurnUri(trimmed, group)
             lower.startsWith("anytls://") -> parseAnytlsUri(trimmed, group)
             lower.startsWith("socks5://") || lower.startsWith("socks://") -> parseSocksUri(trimmed, group)
             (lower.startsWith("http://") || lower.startsWith("https://")) && trimmed.contains("@") ->
@@ -1172,6 +1174,54 @@ object SubscriptionParser {
             ),
             rawUri = raw,
             insecure = isNodeInsecure(Protocol.TROJAN, true, skipCert),
+        )
+    }
+
+    private fun parseVkTurnUri(raw: String, group: String): ServerNode? {
+        val normalized = if (raw.startsWith("turn://", true)) "vkturn://" + raw.substring(7) else raw
+        val p = splitUri(normalized) ?: return null
+        val port = p.port ?: 56000
+        val cred = percentDecode(p.userinfo)
+        if (p.host.isBlank() || port !in 1..65535 || cred.isBlank()) return null
+        val q = p.query
+        val source = q["source"]?.lowercase(Locale.ROOT)?.takeIf { it == "vk" || it == "wb" } ?: "wb"
+        val link = q["link"]?.takeIf { it.isNotBlank() }.orEmpty()
+        if (source == "vk" && link.isBlank()) return null
+        val streams = q["streams"]?.toIntOrNull()?.coerceIn(1, 8) ?: 4
+        val transport = q["transport"]?.lowercase(Locale.ROOT)?.takeIf { it == "tcp" || it == "udp" } ?: "tcp"
+        val mtu = q["mtu"]?.toIntOrNull()?.coerceIn(1280, 1420) ?: 1280
+        val watchdog = q["watchdog"]?.toIntOrNull()?.coerceAtLeast(5) ?: 5
+        val inner = q["inner"]?.lowercase(Locale.ROOT)?.takeIf { it == "wg" || it == "hy2" } ?: "wg"
+        val wgPub = q["wg_pub"]?.takeIf { it.isNotBlank() } ?: q["publickey"]?.takeIf { it.isNotBlank() }.orEmpty()
+        val wgIp = q["wg_ip"]?.takeIf { it.isNotBlank() } ?: "10.66.66.2/32"
+        val rawName = p.fragment?.takeIf { it.isNotBlank() } ?: "${p.host}:$port"
+        val cc = detectCountryCode(rawName)
+        val name = Formatters.cleanNodeName(rawName, cc)
+        return ServerNode(
+            id = stableId("vkturn", "$source:${p.host}:$port:$name"),
+            name = name,
+            group = group,
+            countryCode = cc,
+            protocol = Protocol.WIREGUARD,
+            server = p.host,
+            port = port,
+            credential = cred,
+            reality = wgPub.takeIf { it.isNotEmpty() }?.let { RealityParams(publicKey = it) },
+            turn = TurnParams(
+                source = source,
+                link = link,
+                peerType = q["peer_type"]?.takeIf { it.isNotBlank() } ?: "proxy_v2",
+                streams = streams,
+                transport = transport,
+                mtu = mtu,
+                watchdogSec = watchdog,
+                innerProtocol = inner,
+                innerPublicKey = wgPub,
+                innerIp = wgIp,
+            ),
+            transport = TransportParams(network = "udp"),
+            rawUri = raw,
+            insecure = false,
         )
     }
 

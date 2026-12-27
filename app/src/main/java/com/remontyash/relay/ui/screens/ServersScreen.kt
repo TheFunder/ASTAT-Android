@@ -777,7 +777,7 @@ private fun ServerNodeRow(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FrostedChip(
                             text = Formatters.protocolChip(node),
-                            accented = node.obfs?.kind.equals("webrtc", ignoreCase = true),
+                            accented = node.obfs?.kind.equals("webrtc", ignoreCase = true) || node.turn != null,
                         )
                         Text(
                             text = "${node.server}:${node.port}",
@@ -794,7 +794,7 @@ private fun ServerNodeRow(
                         text = Formatters.protocolChip(node),
                         fontFamily = MonoFamily,
                         fontSize = 9.5.sp,
-                        color = if (node.obfs?.kind.equals("webrtc", ignoreCase = true)) colors.accent else colors.textMuted,
+                        color = if (node.obfs?.kind.equals("webrtc", ignoreCase = true) || node.turn != null) colors.accent else colors.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

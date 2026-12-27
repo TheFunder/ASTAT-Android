@@ -373,7 +373,7 @@ fun HomeScreen(
                         ) {
                             FrostedChip(
                                 text = Formatters.protocolChip(activeNode),
-                                accented = activeNode.obfs?.kind.equals("webrtc", ignoreCase = true),
+                                accented = activeNode.obfs?.kind.equals("webrtc", ignoreCase = true) || activeNode.turn != null,
                             )
                             Text(
                                 text = "${activeNode.server}:${activeNode.port}",

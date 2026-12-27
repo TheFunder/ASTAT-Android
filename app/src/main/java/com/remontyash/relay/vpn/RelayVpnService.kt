@@ -22,6 +22,7 @@ import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.github.kr328.clash.core.CitrusEngine
+import com.remontyash.relay.BuildConfig
 import com.remontyash.relay.MainActivity
 import com.remontyash.relay.R
 import com.remontyash.relay.core.CitrusConfigBuilder
@@ -91,6 +92,7 @@ class RelayVpnService : VpnService() {
     private var failoverJob: Job? = null
     private var uidPublishJob: Job? = null
     private var logJob: Job? = null
+    private var turnNetDebounceJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile
@@ -365,12 +367,65 @@ class RelayVpnService : VpnService() {
                     val tz = TimeZone.getDefault()
                     CitrusEngine.notifyTimeZoneChanged(tz.id, tz.rawOffset / 1000)
 
-                    CitrusEngine.loadProfileDir(cfg.profileDir)
+                    val repo = RelayRepository(this@RelayVpnService)
+                    val storedState = runCatching { repo.loadState() }.getOrNull()
+                    val selectedNode = storedState?.nodes?.firstOrNull { it.id == initialNodeId }
+                    val turnParams = selectedNode?.turn
+                    val effectiveProfileDir = if (selectedNode != null && turnParams != null) {
+                        val bridgePort = TurnBridgeManager.allocateFreeLocalUdpPort()
+                        val cm = getSystemService(ConnectivityManager::class.java)
+                        val underlyingNet = cm?.activeNetwork?.takeIf { isUsableUnderlyingNetwork(cm, it) }
+                            ?: currentUnderlyingNetwork
+                        val dnsServers = underlyingNet?.let { n ->
+                            runCatching { formatDnsServers(cm?.getLinkProperties(n)?.dnsServers.orEmpty()) }
+                                .getOrDefault(emptyList())
+                        }.orEmpty()
+                        appendLog("INFO", "Запуск ${if (turnParams.source == "vk") "VK · TURN" else "WB · TURN"} моста (потоков: ${turnParams.streams})…")
+                        TurnBridgeManager.start(
+                            source = turnParams.source,
+                            vkLink = turnParams.link,
+                            peer = "${selectedNode.server}:${selectedNode.port}",
+                            listenPort = bridgePort,
+                            streams = turnParams.streams,
+                            useUdp = turnParams.transport.equals("udp", ignoreCase = true),
+                            watchdogSec = turnParams.watchdogSec,
+                            dnsServers = dnsServers,
+                            protectFn = ::protect,
+                            network = underlyingNet,
+                        )
+                        val rebuilt = CitrusConfigBuilder.buildConfig(
+                            selected = selectedNode,
+                            allNodes = storedState.nodes,
+                            routing = storedState.settings.routingMode,
+                            ipv6 = cfg.ipv6,
+                            bypassLan = cfg.bypassLan,
+                            debugLogging = BuildConfig.DEBUG,
+                            rejectInsecureTls = storedState.settings.rejectInsecureTls,
+                            dnsPreset = storedState.settings.dnsPreset,
+                            customDnsUrl = storedState.settings.customDnsUrl,
+                            fakeIpEnabled = storedState.settings.fakeIpEnabled,
+                            clientFingerprint = storedState.settings.clientFingerprint,
+                            autoFastestEnabled = false,
+                            adblockEnabled = storedState.settings.adblockEnabled,
+                            customRules = storedState.settings.customRules,
+                            perfProfile = cfg.perfProfile,
+                            useMrsRules = storedState.settings.useMrsRules,
+                            hasLocalRuMrs = hasLocalRuMrsFiles(this@RelayVpnService),
+                            vkTurnLocalPort = bridgePort,
+                        )
+                        val proxyToNode = rebuilt.nodeIdToProxyName.entries.associate { (id, name) -> name to id }
+                        updateProxyNodeMap(proxyToNode)
+                        repo.writeActiveProfileConfig(rebuilt.yaml, rebuilt.selectedProxyName, proxyToNode)
+                    } else {
+                        cfg.profileDir
+                    }
+
+                    CitrusEngine.loadProfileDir(effectiveProfileDir)
                     if (cfg.selectedProxyName.isNotBlank()) {
                         CitrusEngine.patchSelector("PROXY", cfg.selectedProxyName)
                     }
 
-                    val fd = establishTunInterface(cfg)
+                    val fd = establishTunInterface(cfg, forcedMtu = turnParams?.mtu)
                     // Always bind IPv6 portal/gateway into sing-tun so when ipv6=false
                     // IPv6 traffic is captured into TUN and rejected by IP-CIDR6,::/0,REJECT.
                     val gateway = "172.19.0.1/30,fdfe:dcba:9876::1/126"
@@ -448,11 +503,12 @@ class RelayVpnService : VpnService() {
         }
     }
 
-    private fun establishTunInterface(cfg: LaunchConfig): Int {
+    private fun establishTunInterface(cfg: LaunchConfig, forcedMtu: Int? = null): Int {
         val tunParams = CitrusConfigBuilder.tunParamsFor(cfg.perfProfile)
+        val effectiveMtu = forcedMtu?.coerceIn(1280, 1500) ?: tunParams.mtu
         val builder = Builder()
             .setSession(getString(R.string.vpn_session_name))
-            .setMtu(tunParams.mtu)
+            .setMtu(effectiveMtu)
             .setBlocking(false)
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
@@ -562,6 +618,18 @@ class RelayVpnService : VpnService() {
                             runCatching { CitrusEngine.closeAllConnections() }
                         }
                     }
+                    if (TurnBridgeManager.currentLocalPort() > 0) {
+                        turnNetDebounceJob?.cancel()
+                        turnNetDebounceJob = serviceScope.launch {
+                            delay(1500L)
+                            if (tunActive.get()) {
+                                TurnBridgeManager.notifyNetworkChange(network)
+                                appendLog("INFO", "TURN-мост переподключён после смены сети")
+                            }
+                        }
+                    }
+                } else {
+                    TurnBridgeManager.updateUnderlyingNetwork(network)
                 }
                 val dns = runCatching {
                     formatDnsServers(cm.getLinkProperties(network)?.dnsServers.orEmpty())
@@ -831,10 +899,13 @@ class RelayVpnService : VpnService() {
     }
 
     private fun teardownCoreLocked() {
+        turnNetDebounceJob?.cancel()
+        turnNetDebounceJob = null
         unregisterNetworkMonitor()
         if (tunActive.getAndSet(false)) {
             runCatching { CitrusEngine.stopTun() }
         }
+        runCatching { TurnBridgeManager.stop() }
         runCatching { CitrusEngine.stopHttp() }
         runCatching { CitrusEngine.reset() }
         closePendingTunFdIfUnowned()

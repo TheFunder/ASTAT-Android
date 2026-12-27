@@ -11,6 +11,9 @@
 -keep class com.remontyash.relay.update.UpdateInstallReceiver { *; }
 -keep class com.remontyash.relay.vpn.RelayVpnService { *; }
 -keep class com.remontyash.relay.vpn.RelayTileService { *; }
+-keep class com.remontyash.relay.vpn.TurnNativeBridge { *; }
+-keep interface com.remontyash.relay.vpn.TurnSocketProtector { *; }
+-keep class com.remontyash.relay.vpn.TurnBridgeStatus { *; }
 
 # Keep AndroidViewModel(Application) constructors instantiated via reflection
 -keepclassmembers class * extends androidx.lifecycle.AndroidViewModel {

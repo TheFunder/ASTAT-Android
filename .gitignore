@@ -12,4 +12,5 @@ keystore.properties
 *.apk
 .cxx/
 citrus-core/src/main/jniLibs/**/*.so
+app/src/main/jniLibs/**/*.so
 app/src/main/assets/geo/*.dat

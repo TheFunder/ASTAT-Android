@@ -4,7 +4,11 @@ import com.remontyash.relay.BuildConfig
 
 object LogSanitizer {
     private val proxyUriRegex = Regex(
-        """\b(vless|hysteria2|hy2|aetheria|trojan|ss|tuic|wireguard|wg|anytls|socks5|socks)://[^\s"'<>)]+""",
+        """\b(vless|hysteria2|hy2|aetheria|vkturn|turn|trojan|ss|tuic|wireguard|wg|anytls|socks5|socks)://[^\s"'<>)]+""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val vkCallUriRegex = Regex(
+        """\bhttps?://(?:www\.|m\.)?vk\.(?:com|ru)/call/join/[^\s"'<>&#)]+""",
         RegexOption.IGNORE_CASE,
     )
     private val httpCredsUriRegex = Regex(
@@ -18,7 +22,7 @@ object LogSanitizer {
         "obfs-password|obfs_password|private-key|private_key|public-key|public_key|" +
             "pre-shared-key|pre_shared_key|short-id|short_id|auth-str|auth_str|" +
             "password|passwd|username|authorization|set-cookie|cookie|secret|token|" +
-            "x-hwid|hwid|pbk|psk|sid|uuid|auth"
+            "x-hwid|hwid|pbk|psk|sid|uuid|auth|vk-link|vk_link|wg_pub|wg-key"
 
     // Query/assignment form: key=value
     private val kvEqRegex = Regex(
@@ -51,6 +55,7 @@ object LogSanitizer {
 
     fun redact(input: String, maskPublicIps: Boolean = !BuildConfig.DEBUG): String {
         var out = proxyUriRegex.replace(input) { m -> "${m.groupValues[1]}://[REDACTED]" }
+        out = vkCallUriRegex.replace(out, "https://vk.com/call/join/[REDACTED]")
         out = httpCredsUriRegex.replace(out) { m -> "${m.groupValues[1]}://[REDACTED]" }
         out = uuidRegex.replace(out, "[UUID]")
         out = jsonKvRegex.replace(out) { m -> "\"${m.groupValues[1]}\":\"[REDACTED]\"" }
