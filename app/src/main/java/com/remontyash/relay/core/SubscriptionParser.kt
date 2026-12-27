@@ -1186,7 +1186,12 @@ object SubscriptionParser {
         val q = p.query
         val source = q["source"]?.lowercase(Locale.ROOT)?.takeIf { it == "vk" || it == "wb" } ?: "wb"
         val link = q["link"]?.takeIf { it.isNotBlank() }.orEmpty()
-        if (source == "vk" && link.isBlank()) return null
+        val rawBroker = (q["broker"] ?: q["broker_url"] ?: q["broker-url"])?.trim().orEmpty()
+        val brokerKey = (q["broker_key"] ?: q["broker-key"])?.trim().orEmpty()
+        val brokerUrl = rawBroker.takeIf { isValidBrokerUrl(it) }.orEmpty()
+        if (rawBroker.isNotEmpty() && brokerUrl.isEmpty()) return null
+        if (brokerUrl.isNotEmpty() && brokerKey.isEmpty()) return null
+        if (source == "vk" && link.isBlank() && brokerUrl.isBlank()) return null
         val streams = q["streams"]?.toIntOrNull()?.coerceIn(1, 8) ?: 4
         val transport = q["transport"]?.lowercase(Locale.ROOT)?.takeIf { it == "tcp" || it == "udp" } ?: "tcp"
         val mtu = q["mtu"]?.toIntOrNull()?.coerceIn(1280, 1420) ?: 1280
@@ -1218,11 +1223,22 @@ object SubscriptionParser {
                 innerProtocol = inner,
                 innerPublicKey = wgPub,
                 innerIp = wgIp,
+                brokerUrl = brokerUrl,
+                brokerKey = brokerKey,
             ),
             transport = TransportParams(network = "udp"),
             rawUri = raw,
             insecure = false,
         )
+    }
+
+    private fun isValidBrokerUrl(raw: String): Boolean {
+        val uri = runCatching { java.net.URI.create(raw) }.getOrNull() ?: return false
+        if (!uri.rawUserInfo.isNullOrEmpty()) return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        if (scheme == "https") return true
+        return scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1")
     }
 
     private fun parseSsUri(raw: String, group: String): ServerNode? {

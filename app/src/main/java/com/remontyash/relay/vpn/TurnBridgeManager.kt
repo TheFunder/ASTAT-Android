@@ -8,6 +8,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import java.net.DatagramSocket
 
 @Keep
@@ -29,6 +32,11 @@ object TurnNativeBridge {
             }
         }
     }
+
+    external fun nativeStartJson(
+        configJson: String,
+        protector: TurnSocketProtector,
+    ): String
 
     external fun nativeStart(
         source: String,
@@ -99,6 +107,8 @@ object TurnBridgeManager {
         dnsServers: List<String>,
         protectFn: (Int) -> Boolean,
         network: Network?,
+        brokerUrl: String = "",
+        brokerKey: String = "",
         readyTimeoutMs: Long = 30_000L,
     ): Int = withContext(Dispatchers.IO) {
         stop()
@@ -126,15 +136,20 @@ object TurnBridgeManager {
         }
 
         val listenAddr = "127.0.0.1:$listenPort"
-        val res = TurnNativeBridge.nativeStart(
-            source = source.lowercase(),
-            vkLink = vkLink,
-            peer = peer,
-            listen = listenAddr,
-            streams = streams.coerceIn(1, 8),
-            useUdp = useUdp,
-            watchdogSec = watchdogSec.coerceAtLeast(5),
-            dnsCsv = dnsServers.joinToString(","),
+        val configPayload = buildJsonObject {
+            put("source", JsonPrimitive(source.lowercase()))
+            put("vkLink", JsonPrimitive(vkLink))
+            put("brokerUrl", JsonPrimitive(brokerUrl))
+            put("brokerKey", JsonPrimitive(brokerKey))
+            put("peer", JsonPrimitive(peer))
+            put("listen", JsonPrimitive(listenAddr))
+            put("streams", JsonPrimitive(streams.coerceIn(1, 8)))
+            put("udp", JsonPrimitive(useUdp))
+            put("watchdogSec", JsonPrimitive(watchdogSec.coerceAtLeast(5)))
+            put("dns", JsonArray(dnsServers.map(::JsonPrimitive)))
+        }.toString()
+        val res = TurnNativeBridge.nativeStartJson(
+            configJson = configPayload,
             protector = protector,
         )
         if (!res.startsWith("OK:")) {

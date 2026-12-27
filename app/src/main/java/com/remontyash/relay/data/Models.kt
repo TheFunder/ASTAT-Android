@@ -144,6 +144,8 @@ data class TurnParams(
     val innerProtocol: String = "wg", // "wg" | "hy2"
     val innerPublicKey: String = "",
     val innerIp: String = "10.66.66.2/32",
+    val brokerUrl: String = "",
+    val brokerKey: String = "",
 )
 
 @Serializable

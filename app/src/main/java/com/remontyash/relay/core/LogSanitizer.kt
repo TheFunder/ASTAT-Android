@@ -11,6 +11,9 @@ object LogSanitizer {
         """\bhttps?://(?:www\.|m\.)?vk\.(?:com|ru)/call/join/[^\s"'<>&#)]+""",
         RegexOption.IGNORE_CASE,
     )
+    private val brokerUrlKvRegex = Regex(
+        """(?i)\b(broker(?:[-_]url)?)=https?%3A%2F%2F[^\s&,;"')]+|\b(broker(?:[-_]url)?)=https?://[^\s&,;"')]+""",
+    )
     private val httpCredsUriRegex = Regex(
         """\b(https?)://[^\s"'<>/@]+@[^\s"'<>)]+""",
         RegexOption.IGNORE_CASE,
@@ -22,7 +25,8 @@ object LogSanitizer {
         "obfs-password|obfs_password|private-key|private_key|public-key|public_key|" +
             "pre-shared-key|pre_shared_key|short-id|short_id|auth-str|auth_str|" +
             "password|passwd|username|authorization|set-cookie|cookie|secret|token|" +
-            "x-hwid|hwid|pbk|psk|sid|uuid|auth|vk-link|vk_link|wg_pub|wg-key"
+            "x-hwid|hwid|pbk|psk|sid|uuid|auth|vk-link|vk_link|wg_pub|wg-key|" +
+            "broker_key|broker-key|broker_token|broker-token|refresh_token|refresh-token"
 
     // Query/assignment form: key=value
     private val kvEqRegex = Regex(
@@ -56,6 +60,10 @@ object LogSanitizer {
     fun redact(input: String, maskPublicIps: Boolean = !BuildConfig.DEBUG): String {
         var out = proxyUriRegex.replace(input) { m -> "${m.groupValues[1]}://[REDACTED]" }
         out = vkCallUriRegex.replace(out, "https://vk.com/call/join/[REDACTED]")
+        out = brokerUrlKvRegex.replace(out) { m ->
+            val key = m.groupValues[1].ifEmpty { m.groupValues[2] }
+            "$key=[REDACTED]"
+        }
         out = httpCredsUriRegex.replace(out) { m -> "${m.groupValues[1]}://[REDACTED]" }
         out = uuidRegex.replace(out, "[UUID]")
         out = jsonKvRegex.replace(out) { m -> "\"${m.groupValues[1]}\":\"[REDACTED]\"" }

@@ -392,6 +392,8 @@ class RelayVpnService : VpnService() {
                             dnsServers = dnsServers,
                             protectFn = ::protect,
                             network = underlyingNet,
+                            brokerUrl = turnParams.brokerUrl,
+                            brokerKey = turnParams.brokerKey,
                         )
                         val rebuilt = CitrusConfigBuilder.buildConfig(
                             selected = selectedNode,
