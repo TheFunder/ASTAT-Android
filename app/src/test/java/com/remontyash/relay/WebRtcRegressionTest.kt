@@ -42,6 +42,22 @@ class WebRtcRegressionTest {
         assertTrue(built.yaml.contains("\"obfs-strict\":true"))
         assertTrue(built.yaml.contains("\"backup-ports\":\"19303-19340\""))
         assertTrue(built.yaml.contains("\"congestion-controller\":\"smart-brutal\""))
+        assertTrue(built.yaml.contains("\"disable-mtu-discovery\":true"))
+        assertTrue(built.yaml.contains("\"udp-mtu\":1120"))
+    }
+
+    @Test
+    fun rawAetheriaProxyPreservesMtuAndCwndKeys() {
+        val raw = """{"type":"hysteria2","name":"FI-Aetheria","server":"203.0.113.10","port":3478,"password":"pw","obfs":"webrtc","obfs-strict":true,"disable-mtu-discovery":true,"udp-mtu":1100,"cwnd":32}"""
+        val node = SubscriptionParser.parsePayload("""{"proxies":[$raw]}""", "Raw").first()
+        val built = CitrusConfigBuilder.buildConfig(
+            selected = node,
+            allNodes = listOf(node),
+            routing = RoutingMode.ALL_EXCEPT_RU,
+        )
+        assertTrue(built.yaml.contains("\"disable-mtu-discovery\":true"))
+        assertTrue(built.yaml.contains("\"udp-mtu\":1100"))
+        assertTrue(built.yaml.contains("\"cwnd\":32"))
     }
 
     @Test

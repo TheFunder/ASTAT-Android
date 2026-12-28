@@ -1,12 +1,19 @@
 package com.remontyash.relay.data
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 class RelayRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -26,7 +33,13 @@ class RelayRepository(context: Context) {
 
     @Synchronized
     fun loadState(): StoredRelayState {
-        loadStateFromFile(stateFile)?.let { return it }
+        loadStateFromFile(stateFile)?.let { (loaded, wasPlaintext) ->
+            if (wasPlaintext) {
+                // Transparently migrate legacy plaintext state file to Keystore AES-256-GCM.
+                runCatching { saveState(loaded) }
+            }
+            return loaded
+        }
         if (stateFile.isFile) {
             runCatching {
                 com.remontyash.relay.vpn.RelayVpnService.appendLog(
@@ -35,7 +48,7 @@ class RelayRepository(context: Context) {
                 )
             }
         }
-        loadStateFromFile(stateBakFile)?.let { recovered ->
+        loadStateFromFile(stateBakFile)?.let { (recovered, _) ->
             runCatching { saveState(recovered) }
             runCatching {
                 com.remontyash.relay.vpn.RelayVpnService.appendLog(
@@ -48,25 +61,108 @@ class RelayRepository(context: Context) {
         return StoredRelayState()
     }
 
-    private fun loadStateFromFile(file: File): StoredRelayState? {
+    private fun loadStateFromFile(file: File): Pair<StoredRelayState, Boolean>? {
         if (!file.isFile || file.length() <= 0L) return null
         return runCatching {
-            val loaded = json.decodeFromString(StoredRelayState.serializer(), file.readText(StandardCharsets.UTF_8))
-            if (loaded.settings.lastSeenVersion == null &&
-                (loaded.nodes.isNotEmpty() || loaded.subscriptions.isNotEmpty())
-            ) {
-                loaded.copy(settings = loaded.settings.copy(lastSeenVersion = "2.1.2"))
-            } else {
-                loaded
+            val rawBytes = file.readBytes()
+            val isEncrypted = hasEncryptedHeader(rawBytes)
+            val plainBytes = if (isEncrypted) decryptWithKeystore(rawBytes) else rawBytes
+            try {
+                val loaded = json.decodeFromString(
+                    StoredRelayState.serializer(),
+                    plainBytes.toString(StandardCharsets.UTF_8),
+                )
+                val normalized = if (loaded.settings.lastSeenVersion == null &&
+                    (loaded.nodes.isNotEmpty() || loaded.subscriptions.isNotEmpty())
+                ) {
+                    loaded.copy(settings = loaded.settings.copy(lastSeenVersion = "2.1.2"))
+                } else {
+                    loaded
+                }
+                normalized to !isEncrypted
+            } finally {
+                if (isEncrypted) plainBytes.fill(0)
             }
         }.getOrNull()
     }
 
     @Synchronized
     fun saveState(state: StoredRelayState) {
-        val encoded = json.encodeToString(StoredRelayState.serializer(), state)
-        writeFileAtomic(stateFile, encoded, backupFile = stateBakFile)
+        val plainBytes = json.encodeToString(StoredRelayState.serializer(), state)
+            .toByteArray(StandardCharsets.UTF_8)
+        val payload = try {
+            encryptWithKeystore(plainBytes)
+        } catch (_: Exception) {
+            runCatching {
+                com.remontyash.relay.vpn.RelayVpnService.appendLog(
+                    "WARN",
+                    "Android Keystore недоступен — сохранение состояния без шифрования",
+                )
+            }
+            plainBytes.copyOf()
+        } finally {
+            plainBytes.fill(0)
+        }
+        writeFileAtomicBytes(stateFile, payload, backupFile = stateBakFile)
         syncRuntimePrefs(state.settings)
+    }
+
+    private fun hasEncryptedHeader(bytes: ByteArray): Boolean {
+        if (bytes.size <= ENC_MAGIC.size + ENC_IV_LEN + 16) return false
+        for (i in ENC_MAGIC.indices) {
+            if (bytes[i] != ENC_MAGIC[i]) return false
+        }
+        return true
+    }
+
+    private fun getOrCreateKeystoreKey(): SecretKey {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        gen.init(spec)
+        return gen.generateKey()
+    }
+
+    private fun encryptWithKeystore(plaintext: ByteArray): ByteArray {
+        val key = getOrCreateKeystoreKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        require(iv.size == ENC_IV_LEN) { "Unexpected GCM IV length" }
+        val aad = ByteArray(ENC_MAGIC.size + ENC_IV_LEN).also {
+            System.arraycopy(ENC_MAGIC, 0, it, 0, ENC_MAGIC.size)
+            System.arraycopy(iv, 0, it, ENC_MAGIC.size, ENC_IV_LEN)
+        }
+        cipher.updateAAD(aad)
+        val ct = cipher.doFinal(plaintext)
+        return ByteArray(aad.size + ct.size).also { out ->
+            System.arraycopy(aad, 0, out, 0, aad.size)
+            System.arraycopy(ct, 0, out, aad.size, ct.size)
+        }
+    }
+
+    private fun decryptWithKeystore(blob: ByteArray): ByteArray {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val key = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+            ?: error("Missing Keystore key for relay state")
+        val headerLen = ENC_MAGIC.size + ENC_IV_LEN
+        val aad = blob.copyOfRange(0, headerLen)
+        val iv = blob.copyOfRange(ENC_MAGIC.size, headerLen)
+        val ct = blob.copyOfRange(headerLen, blob.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        cipher.updateAAD(aad)
+        return cipher.doFinal(ct)
     }
 
     @Synchronized
@@ -99,10 +195,10 @@ class RelayRepository(context: Context) {
     ): File {
         profileDir.mkdirs()
         val configFile = File(profileDir, "config.yaml")
-        writeFileAtomic(configFile, configYaml, backupFile = null)
+        writeFileAtomicBytes(configFile, configYaml.toByteArray(StandardCharsets.UTF_8), backupFile = null)
         if (proxyNameToNodeId != null) {
             val encodedMap = json.encodeToString(stringMapSerializer, proxyNameToNodeId)
-            writeFileAtomic(proxyMapFile, encodedMap, backupFile = null)
+            writeFileAtomicBytes(proxyMapFile, encodedMap.toByteArray(StandardCharsets.UTF_8), backupFile = null)
         }
         prefs.edit()
             .putString(KEY_PROFILE_DIR, profileDir.absolutePath)
@@ -145,11 +241,10 @@ class RelayRepository(context: Context) {
         )
     }
 
-    private fun writeFileAtomic(target: File, content: String, backupFile: File?) {
+    private fun writeFileAtomicBytes(target: File, bytes: ByteArray, backupFile: File?) {
         val parent = target.parentFile ?: error("Missing parent directory for ${target.name}")
         parent.mkdirs()
         val tmp = File(parent, "${target.name}.tmp")
-        val bytes = content.toByteArray(StandardCharsets.UTF_8)
         FileOutputStream(tmp).use { fos ->
             fos.write(bytes)
             fos.flush()
@@ -161,7 +256,6 @@ class RelayRepository(context: Context) {
                 target.copyTo(bakTmp, overwrite = true)
                 FileOutputStream(bakTmp, true).use { it.fd.sync() }
                 if (!bakTmp.renameTo(backupFile)) {
-                    bakTmp.copyTo(backupFile, overwrite = true)
                     bakTmp.delete()
                 }
             }.onFailure {
@@ -169,12 +263,8 @@ class RelayRepository(context: Context) {
             }
         }
         if (!tmp.renameTo(target)) {
-            FileOutputStream(target).use { fos ->
-                fos.write(bytes)
-                fos.flush()
-                fos.fd.sync()
-            }
             tmp.delete()
+            error("Не удалось атомарно сохранить ${target.name}")
         }
     }
 
@@ -190,6 +280,11 @@ class RelayRepository(context: Context) {
     )
 
     companion object {
+        private val ENC_MAGIC = "ASTATENC1".toByteArray(StandardCharsets.US_ASCII)
+        private const val ENC_IV_LEN = 12
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEYSTORE_ALIAS = "astat_relay_state_key_v1"
+
         private const val PREFS_NAME = "remontyash_relay_runtime"
         private const val KEY_PROFILE_DIR = "profile_dir"
         private const val KEY_SELECTED_PROXY_NAME = "selected_proxy_name"

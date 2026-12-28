@@ -181,16 +181,20 @@ class RelayVpnService : VpnService() {
                 val proxyToNode = built.nodeIdToProxyName.entries.associate { (id, name) -> name to id }
                 updateProxyNodeMap(proxyToNode)
                 val profileDir = repo.writeActiveProfileConfig(built.yaml, built.selectedProxyName, proxyToNode)
-                val defaults = repo.readTileParams()
+                repo.syncRuntimePrefs(stored.settings)
+                // Build LaunchConfig from the exact same stored.settings snapshot used for built.yaml (prevents desync).
                 val cfg = LaunchConfig(
                     profileDir = profileDir,
                     selectedProxyName = built.selectedProxyName,
-                    tunStack = defaults.tunStack,
+                    tunStack = stored.settings.tunStack.id,
                     tunMode = true,
-                    ipv6 = defaults.ipv6Enabled,
-                    bypassLan = defaults.bypassLan,
-                    autoFailover = defaults.autoFailover,
-                    splitConfig = SplitTunnelingConfig(defaults.splitMode, defaults.splitPackages),
+                    ipv6 = stored.settings.ipv6Enabled,
+                    bypassLan = stored.settings.bypassLan,
+                    autoFailover = stored.settings.autoPingFailover,
+                    splitConfig = SplitTunnelingConfig(
+                        stored.settings.splitTunnelMode,
+                        stored.settings.splitTunnelPackages.toSet(),
+                    ),
                     perfProfile = stored.settings.perfProfile,
                 )
                 launchTunnel(cfg)
@@ -301,13 +305,19 @@ class RelayVpnService : VpnService() {
         val defaults = repo.readTileParams()
         val rawDirPath = intent.getStringExtra(EXTRA_PROFILE_DIR)?.takeIf { it.isNotBlank() }
         val candidateDir = rawDirPath?.let(::File)
-        val profileDir = if (candidateDir != null && isAllowedProfileDir(candidateDir)) {
-            candidateDir
-        } else {
-            if (rawDirPath != null) {
-                appendLog("WARN", "Отклонён недопустимый путь профиля вне хранилища приложения")
+        val defaultDir = File(defaults.profileDirPath)
+        val profileDir = when {
+            candidateDir != null && isAllowedProfileDir(candidateDir) -> candidateDir
+            isAllowedProfileDir(defaultDir) -> {
+                if (rawDirPath != null) {
+                    appendLog("WARN", "Отклонён недопустимый путь профиля вне хранилища приложения")
+                }
+                defaultDir
             }
-            File(defaults.profileDirPath)
+            else -> {
+                appendLog("WARN", "Отклонён недопустимый путь профиля по умолчанию вне хранилища приложения")
+                repo.activeProfileDir()
+            }
         }
         val splitMode = runCatching {
             SplitTunnelMode.valueOf(
@@ -427,7 +437,11 @@ class RelayVpnService : VpnService() {
                         CitrusEngine.patchSelector("PROXY", cfg.selectedProxyName)
                     }
 
-                    val fd = establishTunInterface(cfg, forcedMtu = turnParams?.mtu)
+                    val isAetheriaNode = selectedNode?.obfs?.kind.equals("webrtc", ignoreCase = true)
+                    val fd = establishTunInterface(
+                        cfg = cfg,
+                        forcedMtu = turnParams?.mtu ?: if (isAetheriaNode) 1280 else null,
+                    )
                     // Always bind IPv6 portal/gateway into sing-tun so when ipv6=false
                     // IPv6 traffic is captured into TUN and rejected by IP-CIDR6,::/0,REJECT.
                     val gateway = "172.19.0.1/30,fdfe:dcba:9876::1/126"
@@ -559,19 +573,15 @@ class RelayVpnService : VpnService() {
                 @Suppress("DEPRECATION")
                 pm.getInstalledPackages(0)
             }
-            val pairs = mutableListOf<Pair<Int, String>>()
-            val seenUids = hashSetOf<Int>()
             packageLabels.clear()
             for (pkg in packages) {
                 val appInfo = pkg.applicationInfo ?: continue
                 val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
                     .getOrDefault(pkg.packageName)
                 packageLabels[pkg.packageName] = label
-                if (seenUids.add(appInfo.uid)) {
-                    pairs.add(appInfo.uid to pkg.packageName)
-                }
             }
-            CitrusEngine.notifyInstalledAppsChanged(pairs)
+            // Note: CitrusConfigBuilder sets find-process-mode: off; do not export full installed-app
+            // inventory to the native Go core unnecessarily.
         }
     }
 

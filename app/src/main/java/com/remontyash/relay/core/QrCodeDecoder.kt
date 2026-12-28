@@ -27,9 +27,14 @@ sealed class QrPayloadResult {
  */
 object QrCodeDecoder {
     private const val MAX_BITMAP_EDGE = 1280
+    private const val MAX_IMAGE_DIM = 16_384
+    private const val MAX_IMAGE_BYTES = 20 * 1024 * 1024
+    private const val MAX_QR_TEXT_BYTES = 256 * 1024
+    private val PROXIES_KEY_REGEX = Regex("""(?im)^\s*proxies\s*:""")
     private val supportedSchemes = listOf(
-        "vless://", "hysteria2://", "hy2://", "aetheria://", "trojan://", "ss://",
-        "tuic://", "wireguard://", "wg://", "anytls://", "socks5://",
+        "vless://", "hysteria2://", "hy2://", "aetheria://", "vkturn://", "turn://",
+        "trojan://", "ss://", "tuic://", "wireguard://", "wg://", "anytls://",
+        "socks5://", "socks://",
     )
 
     private val readerHints: Map<DecodeHintType, Any> = mapOf(
@@ -43,6 +48,9 @@ object QrCodeDecoder {
     }
 
     fun classifyPayload(raw: String): QrPayloadResult {
+        if (raw.length > MAX_QR_TEXT_BYTES) {
+            return QrPayloadResult.Invalid("QR-код превышает допустимый размер")
+        }
         val text = raw.trim()
         if (text.isEmpty()) return QrPayloadResult.Invalid("QR-код пустой")
         val lower = text.lowercase()
@@ -56,13 +64,13 @@ object QrCodeDecoder {
         if (supportedSchemes.any { lower.startsWith(it) }) {
             return QrPayloadResult.Valid(text, "Конфигурация узла")
         }
-        if (text.contains("proxies:", ignoreCase = true) ||
+        if (PROXIES_KEY_REGEX.containsMatchIn(text) ||
             (text.startsWith("{") && text.endsWith("}"))
         ) {
             return QrPayloadResult.Valid(text, "Профиль YAML/JSON")
         }
         // Multi-line URI bundle or Base64 subscription payload
-        val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(1500).toList()
         if (lines.any { l -> supportedSchemes.any { l.lowercase().startsWith(it) } }) {
             return QrPayloadResult.Valid(text, "Список узлов")
         }
@@ -76,16 +84,18 @@ object QrCodeDecoder {
     fun decodeImageProxy(image: ImageProxy): String? {
         val plane = image.planes.firstOrNull() ?: return null
         val buffer = plane.buffer
-        val data = ByteArray(buffer.remaining())
-        buffer.get(data)
         val width = image.width
         val height = image.height
+        if (width <= 0 || height <= 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) return null
+        val data = ByteArray(buffer.remaining())
+        buffer.get(data)
         val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
 
-        // Handle row padding if rowStride > width
-        val luminance = if (rowStride == width) {
+        // Handle row padding (rowStride > width) and vendor devices with pixelStride != 1.
+        val luminance = if (pixelStride == 1 && rowStride == width) {
             data
-        } else {
+        } else if (pixelStride == 1) {
             val tight = ByteArray(width * height)
             var dstOff = 0
             for (y in 0 until height) {
@@ -96,6 +106,19 @@ object QrCodeDecoder {
                 dstOff += width
             }
             tight
+        } else if (pixelStride > 1) {
+            val tight = ByteArray(width * height)
+            for (y in 0 until height) {
+                val rowStart = y * rowStride
+                for (x in 0 until width) {
+                    val idx = rowStart + x * pixelStride
+                    if (idx >= data.size) break
+                    tight[y * width + x] = data[idx]
+                }
+            }
+            tight
+        } else {
+            return null
         }
 
         val source = PlanarYUVLuminanceSource(
@@ -111,17 +134,35 @@ object QrCodeDecoder {
         return decodeSource(source)
     }
 
+    private fun readUriBytesBounded(context: Context, uri: Uri): ByteArray? {
+        if (uri.scheme != "content") return null
+        return context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(32 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > MAX_IMAGE_BYTES) return@use null
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+    }
+
     fun decodeUri(context: Context, uri: Uri): String? {
-        val resolver = context.contentResolver
+        val rawBytes = readUriBytesBounded(context, uri) ?: return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        if (bounds.outWidth !in 1..MAX_IMAGE_DIM || bounds.outHeight !in 1..MAX_IMAGE_DIM) {
+            return null
+        }
         val maxSide = max(bounds.outWidth, bounds.outHeight)
         var sample = 1
         while (maxSide / sample > MAX_BITMAP_EDGE) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bitmap = resolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        } ?: return null
+        val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return null
         return try {
             decodeBitmap(bitmap)
         } finally {

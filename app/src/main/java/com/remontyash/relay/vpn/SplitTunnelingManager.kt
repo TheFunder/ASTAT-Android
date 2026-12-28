@@ -3,6 +3,8 @@ package com.remontyash.relay.vpn
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.util.Log
+import com.remontyash.relay.BuildConfig
+import com.remontyash.relay.core.LogSanitizer
 import com.remontyash.relay.data.SplitTunnelMode
 
 data class SplitTunnelingConfig(
@@ -36,10 +38,12 @@ object SplitTunnelingManager {
                     try {
                         builder.addAllowedApplication(pkg)
                         applied.add(pkg)
-                    } catch (e: PackageManager.NameNotFoundException) {
-                        Log.w(TAG, "Allow-list package not found: $pkg")
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        if (BuildConfig.DEBUG) Log.w(TAG, "Allow-list package not found")
                     } catch (e: Exception) {
-                        Log.e(TAG, "Failed to allow $pkg", e)
+                        if (BuildConfig.DEBUG) {
+                            Log.e(TAG, "Failed to apply allow-list entry: ${LogSanitizer.redact(e.message.orEmpty())}")
+                        }
                     }
                 }
                 if (applied.isEmpty()) {
@@ -51,10 +55,12 @@ object SplitTunnelingManager {
                     try {
                         builder.addDisallowedApplication(pkg)
                         applied.add(pkg)
-                    } catch (e: PackageManager.NameNotFoundException) {
-                        Log.w(TAG, "Disallow-list package not found: $pkg")
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        if (BuildConfig.DEBUG) Log.w(TAG, "Disallow-list package not found")
                     } catch (e: Exception) {
-                        Log.e(TAG, "Failed to disallow $pkg", e)
+                        if (BuildConfig.DEBUG) {
+                            Log.e(TAG, "Failed to apply disallow-list entry: ${LogSanitizer.redact(e.message.orEmpty())}")
+                        }
                     }
                 }
             }

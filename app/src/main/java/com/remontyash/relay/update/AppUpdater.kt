@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -22,6 +23,8 @@ import okhttp3.Response
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -87,6 +90,7 @@ object AppUpdater {
     private const val PREFS_NAME = "astat_updater"
     private const val KEY_LAST_CHECK_MS = "last_check_ms"
     private const val KEY_MANIFEST_COUNTER = "manifest_counter"
+    private const val KEY_MANIFEST_VERSION = "manifest_version"
     private const val CHECK_COOLDOWN_MS = 6L * 60L * 60L * 1000L
     // Universal APK with uncompressed 16 KB-aligned libclash.so ABIs is ~270 MiB; split APKs are ~85–110 MiB.
     internal const val MAX_APK_BYTES = 500L * 1024L * 1024L
@@ -133,15 +137,28 @@ object AppUpdater {
         pendingSessionId.compareAndSet(sessionId, -1)
     }
 
-    internal fun isAllowedReleaseAssetUrl(url: String): Boolean =
-        !url.contains("..") && ALLOWED_RELEASE_PREFIXES.any { url.startsWith(it) }
+    private fun hasPathTraversal(url: String): Boolean {
+        val decoded = runCatching {
+            URLDecoder.decode(url, StandardCharsets.UTF_8.name())
+        }.getOrDefault(url)
+        return url.contains("..") || decoded.contains("..") || url.contains('\\') || decoded.contains('\\')
+    }
+
+    internal fun isAllowedReleaseAssetUrl(url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        if (parsed.scheme != "https") return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        if (hasPathTraversal(url)) return false
+        return ALLOWED_RELEASE_PREFIXES.any { url.startsWith(it) }
+    }
 
     internal fun isAllowedRedirectUrl(url: String, apiRequest: Boolean = false): Boolean {
         val parsed = url.toHttpUrlOrNull() ?: return false
         if (parsed.scheme != "https") return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
         val host = parsed.host.lowercase(Locale.ROOT)
         val allowed = if (apiRequest) ALLOWED_API_REDIRECT_HOSTS else ALLOWED_REDIRECT_HOSTS
-        return host in allowed && !url.contains("..")
+        return host in allowed && !hasPathTraversal(url)
     }
 
     internal fun parseSha256Digest(raw: String?): String? {
@@ -187,6 +204,7 @@ object AppUpdater {
         signatureText: String,
         lastCounter: Long,
         spkiBase64: String = ED25519_MANIFEST_PUBLIC_KEY_SPKI_B64,
+        lastInstalledVersion: String? = null,
     ): Result<SignedUpdateManifest> {
         if (!Ed25519Verifier.verify(manifestBytes, signatureText, spkiBase64)) {
             return Result.failure(SecurityException("Подпись Ed25519 манифеста обновления недействительна"))
@@ -197,19 +215,30 @@ object AppUpdater {
             require(version.isNotEmpty()) { "В манифесте отсутствует version" }
             val counter = json.optLong("counter", -1L)
             require(counter >= 0L) { "В манифесте отсутствует counter" }
-            require(counter >= lastCounter) { "Обнаружена попытка отката версии (counter $counter < $lastCounter)" }
+            if (lastCounter > 0L) {
+                val sameRetry = counter == lastCounter &&
+                    lastInstalledVersion != null &&
+                    version == lastInstalledVersion
+                require(counter > lastCounter || sameRetry) {
+                    "Обнаружена попытка отката или повтора манифеста (counter $counter <= $lastCounter)"
+                }
+            }
             val assetsArr = json.optJSONArray("assets") ?: error("В манифесте отсутствует список assets")
+            require(assetsArr.length() > 0) { "Список assets в манифесте пуст" }
             val assets = linkedMapOf<String, ManifestAssetEntry>()
             for (i in 0 until assetsArr.length()) {
                 val item = assetsArr.getJSONObject(i)
                 val name = item.optString("name").trim()
+                require(name.isNotEmpty() && !name.contains('/') && !name.contains('\\') && !name.contains("..")) {
+                    "Недопустимое имя файла в манифесте"
+                }
+                require(!assets.containsKey(name)) { "Дубликат файла $name в манифесте" }
                 val sha = parseSha256Raw(item.optString("sha256"))
                     ?: error("Некорректный SHA-256 для $name в манифесте")
                 val size = item.optLong("size", -1L)
+                require(size in 1L..MAX_APK_BYTES) { "Некорректный размер файла $name в манифесте" }
                 val abi = item.optString("abi").trim().takeIf { it.isNotEmpty() }
-                if (name.isNotEmpty()) {
-                    assets[name] = ManifestAssetEntry(name = name, sha256 = sha, size = size, abi = abi)
-                }
+                assets[name] = ManifestAssetEntry(name = name, sha256 = sha, size = size, abi = abi)
             }
             SignedUpdateManifest(version = version, counter = counter, assets = assets)
         }
@@ -322,7 +351,8 @@ object AppUpdater {
                 _lastStatus.value = "Проверка обновлений..."
                 pruneOldApks(File(app.cacheDir, "updates"), keepFile = null)
                 val lastCounter = prefs.getLong(KEY_MANIFEST_COUNTER, 0L)
-                val info = fetchLatest(lastCounter)
+                val lastVersion = prefs.getString(KEY_MANIFEST_VERSION, null)
+                val info = fetchLatest(lastCounter, lastVersion)
                 prefs.edit().putLong(KEY_LAST_CHECK_MS, System.currentTimeMillis()).apply()
                 if (info == null) {
                     _lastStatus.value = if (showUpToDate) "Не удалось проверить обновления" else "Проверка при запуске включена"
@@ -406,11 +436,17 @@ object AppUpdater {
         return out.toByteArray()
     }
 
-    private fun fetchLatest(lastCounter: Long): UpdateInfo? {
+    private fun fetchLatest(lastCounter: Long, lastVersion: String? = null): UpdateInfo? {
         executeWithAllowedRedirects(LATEST_URL, acceptHeader = "application/vnd.github+json").use { resp ->
             if (!resp.isSuccessful) return null
             val json = JSONObject(readBodyBytesLimited(resp, MAX_API_BYTES).toString(Charsets.UTF_8))
-            val tag = json.optString("tag_name")
+            if (json.optBoolean("prerelease", false) || json.optBoolean("draft", false)) {
+                return null
+            }
+            val tag = json.optString("tag_name").trim()
+            if (tag.contains('-') || tag.contains('+')) {
+                return null
+            }
             val version = tag.removePrefix("v").removePrefix("V")
             val assets = json.optJSONArray("assets") ?: return null
 
@@ -439,39 +475,41 @@ object AppUpdater {
 
             val selected = selectBestApkAsset(candidates) ?: return null
 
-            // If signed manifest assets exist, fail closed on signature/counter/hash mismatch.
-            if (manifestUrl != null || manifestSigUrl != null) {
-                if (manifestUrl == null || manifestSigUrl == null) {
-                    throw SecurityException("Неполный комплект подписи релиза (нужны manifest.json и manifest.json.sig)")
-                }
-                val manifestBytes = executeWithAllowedRedirects(manifestUrl).use { mResp ->
-                    if (!mResp.isSuccessful) throw SecurityException("Не удалось загрузить manifest.json")
-                    readBodyBytesLimited(mResp, MAX_MANIFEST_BYTES)
-                }
-                val sigText = executeWithAllowedRedirects(manifestSigUrl).use { sResp ->
-                    if (!sResp.isSuccessful) throw SecurityException("Не удалось загрузить manifest.json.sig")
-                    readBodyBytesLimited(sResp, MAX_MANIFEST_BYTES).toString(Charsets.UTF_8)
-                }
-                val verified = verifyAndParseManifest(manifestBytes, sigText, lastCounter)
-                    .getOrElse { throw SecurityException(it.message ?: "Ошибка проверки манифеста") }
-                if (verified.version != version) {
-                    throw SecurityException("Версия в манифесте (${verified.version}) не совпадает с тегом ($version)")
-                }
-                val manifestEntry = verified.assets[selected.first]
-                    ?: throw SecurityException("Файл ${selected.first} отсутствует в подписанном манифесте")
-                if (selected.second.sha256 != null && selected.second.sha256 != manifestEntry.sha256) {
-                    throw SecurityException("Хэш APK в GitHub API не совпадает с подписанным манифестом")
-                }
-                return selected.second.copy(
-                    sha256 = manifestEntry.sha256,
-                    size = manifestEntry.size.takeIf { it > 0L } ?: selected.second.size,
-                    manifestCounter = verified.counter,
-                    manifestVerified = true,
-                )
+            // Fail closed: require BOTH manifest.json AND manifest.json.sig signed by our pinned Ed25519 key.
+            if (manifestUrl == null || manifestSigUrl == null) {
+                throw SecurityException("Обновление отклонено: отсутствуют подписанный manifest.json и manifest.json.sig")
             }
-
-            // Transition fallback for older releases lacking manifest.json: SHA-256 remains fail-closed.
-            return selected.second
+            val manifestBytes = executeWithAllowedRedirects(manifestUrl).use { mResp ->
+                if (!mResp.isSuccessful) throw SecurityException("Не удалось загрузить manifest.json")
+                readBodyBytesLimited(mResp, MAX_MANIFEST_BYTES)
+            }
+            val sigText = executeWithAllowedRedirects(manifestSigUrl).use { sResp ->
+                if (!sResp.isSuccessful) throw SecurityException("Не удалось загрузить manifest.json.sig")
+                readBodyBytesLimited(sResp, MAX_MANIFEST_BYTES).toString(Charsets.UTF_8)
+            }
+            val verified = verifyAndParseManifest(
+                manifestBytes = manifestBytes,
+                signatureText = sigText,
+                lastCounter = lastCounter,
+                lastInstalledVersion = lastVersion,
+            ).getOrElse { throw SecurityException(it.message ?: "Ошибка проверки манифеста") }
+            if (verified.version != version) {
+                throw SecurityException("Версия в манифесте (${verified.version}) не совпадает с тегом ($version)")
+            }
+            val manifestEntry = verified.assets[selected.first]
+                ?: throw SecurityException("Файл ${selected.first} отсутствует в подписанном манифесте")
+            if (selected.second.sha256 != null && selected.second.sha256 != manifestEntry.sha256) {
+                throw SecurityException("Хэш APK в GitHub API не совпадает с подписанным манифестом")
+            }
+            if (selected.second.size > 0L && selected.second.size != manifestEntry.size) {
+                throw SecurityException("Размер APK в GitHub API не совпадает с подписанным манифестом")
+            }
+            return selected.second.copy(
+                sha256 = manifestEntry.sha256,
+                size = manifestEntry.size,
+                manifestCounter = verified.counter,
+                manifestVerified = true,
+            )
         }
     }
 
@@ -490,12 +528,16 @@ object AppUpdater {
             _state.value = UpdateState.Failed("Недопустимый источник загрузки обновления", info)
             return
         }
+        if (!info.manifestVerified || info.manifestCounter == null) {
+            _state.value = UpdateState.Failed("Обновление отклонено: отсутствует проверенная подпись Ed25519", info)
+            return
+        }
         val expectedSha = info.sha256
         if (expectedSha == null) {
             _state.value = UpdateState.Failed("Отсутствует обязательная контрольная сумма SHA-256 обновления", info)
             return
         }
-        if (info.size > MAX_APK_BYTES) {
+        if (info.size !in 1L..MAX_APK_BYTES) {
             _state.value = UpdateState.Failed("Размер обновления превышает допустимый лимит", info)
             return
         }
@@ -563,17 +605,17 @@ object AppUpdater {
                 pruneOldApks(dir, keepFile = file)
             }
 
-            // Re-verify integrity immediately before handing APK to PackageInstaller.
-            if (sha256Hex(file) != expectedSha) {
-                file.delete()
-                error("Контрольная сумма сохранённого APK не совпадает")
-            }
+            // Pre-verify APK metadata and signing certificate against currently installed app.
+            verifyDownloadedApkForInstall(context, file, info)
 
-            // Persist monotonic counter only after APK passes integrity verification.
-            info.manifestCounter?.let { counter ->
+            // Persist monotonic counter only after APK passes integrity & archive verification.
+            info.manifestCounter.let { counter ->
                 val cur = prefs.getLong(KEY_MANIFEST_COUNTER, 0L)
-                if (counter > cur) {
-                    prefs.edit().putLong(KEY_MANIFEST_COUNTER, counter).apply()
+                if (counter >= cur) {
+                    prefs.edit()
+                        .putLong(KEY_MANIFEST_COUNTER, counter)
+                        .putString(KEY_MANIFEST_VERSION, info.version)
+                        .apply()
                 }
             }
 
@@ -589,7 +631,7 @@ object AppUpdater {
                 )
                 return
             }
-            install(context, file, info)
+            install(context, file, info, expectedSha)
         } catch (e: Exception) {
             _state.value = UpdateState.Failed("Не удалось обновиться: ${e.message ?: e.javaClass.simpleName}", info)
         } finally {
@@ -599,7 +641,79 @@ object AppUpdater {
         }
     }
 
-    private fun install(context: Context, file: File, info: UpdateInfo) {
+    private fun signingCertDigests(info: android.content.pm.PackageInfo): Set<String> {
+        val rawSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+        return rawSigs.mapTo(LinkedHashSet()) { sig ->
+            val md = MessageDigest.getInstance("SHA-256")
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private fun verifyDownloadedApkForInstall(context: Context, file: File, info: UpdateInfo) {
+        val pm = context.packageManager
+        val sigFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(file.absolutePath, PackageManager.PackageInfoFlags.of(sigFlags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(file.absolutePath, sigFlags)
+        } ?: throw SecurityException("Не удалось разобрать загруженный APK")
+
+        if (archiveInfo.packageName != context.packageName) {
+            file.delete()
+            throw SecurityException("Имя пакета в APK не совпадает с установленным приложением")
+        }
+        val archiveVerName = archiveInfo.versionName.orEmpty().trim()
+        if (parseVersion(archiveVerName) != parseVersion(info.version)) {
+            file.delete()
+            throw SecurityException("Версия внутри APK ($archiveVerName) не совпадает с манифестом (${info.version})")
+        }
+        val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(sigFlags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, sigFlags)
+        }
+        val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            archiveInfo.versionCode.toLong()
+        }
+        val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            installedInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            installedInfo.versionCode.toLong()
+        }
+        if (archiveCode <= installedCode) {
+            file.delete()
+            throw SecurityException("Откат versionCode APK ($archiveCode <= $installedCode) заблокирован")
+        }
+        val archiveCerts = signingCertDigests(archiveInfo)
+        val installedCerts = signingCertDigests(installedInfo)
+        if (archiveCerts.isEmpty() || installedCerts.isEmpty() || archiveCerts != installedCerts) {
+            file.delete()
+            throw SecurityException("Сертификат подписи APK не совпадает с установленным приложением")
+        }
+    }
+
+    private fun install(context: Context, file: File, info: UpdateInfo, expectedSha: String) {
         _state.value = UpdateState.Installing(info.version)
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -609,11 +723,24 @@ object AppUpdater {
         var committed = false
         installer.openSession(id).use { session ->
             try {
+                // Stream-hash directly while piping into PackageInstaller to eliminate check-to-open TOCTOU.
+                val md = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(128 * 1024)
                 file.inputStream().use { input ->
                     session.openWrite("update.apk", 0, file.length()).use { out ->
-                        input.copyTo(out, 128 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            md.update(buf, 0, n)
+                            out.write(buf, 0, n)
+                        }
                         session.fsync(out)
                     }
+                }
+                val streamedSha = md.digest().joinToString("") { "%02x".format(it) }
+                if (streamedSha != expectedSha) {
+                    file.delete()
+                    throw SecurityException("Контрольная сумма APK изменилась при передаче в PackageInstaller")
                 }
                 val intent = Intent(context, UpdateInstallReceiver::class.java).apply {
                     action = ACTION_INSTALL_RESULT

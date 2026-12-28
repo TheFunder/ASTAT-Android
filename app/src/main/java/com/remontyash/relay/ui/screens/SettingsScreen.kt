@@ -215,6 +215,7 @@ fun SettingsScreen(
     onSetBypassLan: (Boolean) -> Unit,
     onSetSendDeviceIdentity: (Boolean) -> Unit = {},
     onSetRejectInsecureTls: (Boolean) -> Unit = {},
+    onSetAllowInsecureHttpSubscriptions: (Boolean) -> Unit = {},
     onSetAdblockEnabled: (Boolean) -> Unit = {},
     onSetDnsPreset: (String) -> Unit = {},
     onSetCustomDnsUrl: (String) -> Unit = {},
@@ -678,6 +679,13 @@ fun SettingsScreen(
                                     subtitle = "Отклонять серверы с отключённой проверкой сертификата",
                                     checked = s.rejectInsecureTls,
                                     onCheckedChange = onSetRejectInsecureTls,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                SettingToggleRow(
+                                    title = "Разрешить HTTP-подписки",
+                                    subtitle = "Не рекомендуется: открытый http:// без шифрования (только для доверенных сетей)",
+                                    checked = s.allowInsecureHttpSubscriptions,
+                                    onCheckedChange = onSetAllowInsecureHttpSubscriptions,
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 SettingToggleRow(
@@ -1313,7 +1321,7 @@ private fun BackupPassphraseDialog(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = if (isExport) {
-                            "Задайте надёжную парольную фразу (минимум 6 символов). Без неё расшифровать файл невозможно."
+                            "Задайте надёжную парольную фразу (минимум ${com.remontyash.relay.data.BackupCrypto.MIN_PASSPHRASE_LENGTH} символов). Без неё расшифровать файл невозможно."
                         } else {
                             "Введите парольную фразу от выбранного файла .astatbak."
                         },
@@ -1387,7 +1395,8 @@ private fun BackupPassphraseDialog(
                         Button(
                             onClick = {
                                 when {
-                                    isExport && pass.length < 6 -> error = "Минимум 6 символов"
+                                    isExport && pass.length < com.remontyash.relay.data.BackupCrypto.MIN_PASSPHRASE_LENGTH ->
+                                        error = "Минимум ${com.remontyash.relay.data.BackupCrypto.MIN_PASSPHRASE_LENGTH} символов"
                                     isExport && pass != confirmPass -> error = "Фразы не совпадают"
                                     pass.isEmpty() -> error = "Введите парольную фразу"
                                     else -> {

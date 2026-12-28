@@ -12,7 +12,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         if (intent.action != AppUpdater.ACTION_INSTALL_RESULT) return
         val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         val expected = AppUpdater.expectedSessionId()
-        if (expected >= 0 && sessionId != expected) return
+        if (expected < 0 || sessionId != expected) return
 
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
@@ -22,6 +22,12 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     AppUpdater.reportFailure("Отклонён небезопасный запрос подтверждения установки")
                     return
                 }
+                confirm.removeFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                )
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { context.startActivity(confirm) }
                     .onFailure {
@@ -47,6 +53,17 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         val resolved = context.packageManager.resolveActivity(confirm, 0) ?: return false
         val info = resolved.activityInfo ?: return false
         if (info.packageName == context.packageName) return false
-        return (info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        if ((info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0) return false
+        val pkg = info.packageName.lowercase()
+        return pkg in ALLOWED_INSTALLER_PACKAGES || pkg.contains("packageinstaller")
+    }
+
+    companion object {
+        private val ALLOWED_INSTALLER_PACKAGES = setOf(
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.miui.packageinstaller",
+            "com.samsung.android.packageinstaller",
+        )
     }
 }

@@ -104,7 +104,8 @@ object PulseEngine {
             .readTimeout(2000, TimeUnit.MILLISECONDS)
             .writeTimeout(2000, TimeUnit.MILLISECONDS)
             .callTimeout(5, TimeUnit.SECONDS)
-            .followRedirects(true)
+            .dns(SubscriptionParser.ssrfSafeDns)
+            .followRedirects(false)
             .followSslRedirects(false)
             .build()
     }
@@ -115,7 +116,8 @@ object PulseEngine {
             .readTimeout(2500, TimeUnit.MILLISECONDS)
             .writeTimeout(2500, TimeUnit.MILLISECONDS)
             .callTimeout(5, TimeUnit.SECONDS)
-            .followRedirects(true)
+            .dns(SubscriptionParser.ssrfSafeDns)
+            .followRedirects(false)
             .followSslRedirects(false)
             .build()
     }
@@ -383,7 +385,7 @@ object PulseEngine {
 
     private suspend fun measureUploadMbps(): Double? = coroutineScope {
         val payloadBytes = 1024 * 1024
-        for (url in listOf("https://speed.cloudflare.com/__up", "https://httpbin.org/post")) {
+        for (url in listOf("https://speed.cloudflare.com/__up")) {
             val start = System.nanoTime()
             val sent = (0 until 2).map {
                 async(Dispatchers.IO) { uploadStreamBytes(url, payloadBytes) }
@@ -557,7 +559,7 @@ object PulseEngine {
 
         val knownEgress = setOfNotNull(ipv4, ipv6)
         val hasStunMismatch = isConnected && knownEgress.isNotEmpty() && stunIps.any { it !in knownEgress }
-        val dnsLeakWarning = isConnected && ipv4 == null && stunIps.isNotEmpty()
+        val dnsLeakWarning = isConnected && ((ipv4 == null && stunIps.isNotEmpty()) || (ipv4 != null && stunIps.isEmpty()))
         LeakAuditResult(
             ipv4 = ipv4,
             ipv6 = ipv6,

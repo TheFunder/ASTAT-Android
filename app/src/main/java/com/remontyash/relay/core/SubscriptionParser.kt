@@ -3,6 +3,7 @@ package com.remontyash.relay.core
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import com.remontyash.relay.BuildConfig
 import com.remontyash.relay.data.Formatters
 import com.remontyash.relay.data.ObfsParams
 import com.remontyash.relay.data.TurnParams
@@ -21,11 +22,16 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URLDecoder
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -35,6 +41,8 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 data class SubscriptionFetchResult(
     val nodes: List<ServerNode>,
@@ -53,6 +61,11 @@ object SubscriptionParser {
     private const val MAX_PARSED_NODES = 1500
     private const val MAX_JSON_DEPTH = 16
     private const val MAX_REDIRECTS = 5
+    private const val MAX_YAML_LINES = 50_000
+    private const val MAX_YAML_KEYS_PER_NODE = 64
+    private const val MAX_YAML_LIST_ITEMS = 64
+    private const val MAX_QUERY_PARAMS = 64
+    private const val MAX_QUERY_VALUE_LEN = 2048
 
     private val WEAK_SS_CIPHERS = setOf(
         "none", "plain", "rc4", "rc4-md5", "rc4-md5-6",
@@ -68,7 +81,78 @@ object SubscriptionParser {
     }
 
     private fun isBlockedIpv4(a: Int, b: Int): Boolean =
-        a == 0 || a == 127 || (a == 169 && b == 254)
+        a == 0 ||
+            a == 10 ||
+            (a == 100 && b in 64..127) ||
+            a == 127 ||
+            (a == 169 && b == 254) ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            a >= 224
+
+    private fun isBlockedIpv6Hextets(ipv6: IntArray): Boolean {
+        val allZero = ipv6.all { it == 0 }
+        val isLoopback = ipv6.take(7).all { it == 0 } && ipv6[7] == 1
+        val isLinkLocal = (ipv6[0] and 0xFFC0) == 0xFE80
+        val isUla = (ipv6[0] and 0xFE00) == 0xFC00
+        val isMulticast = (ipv6[0] and 0xFF00) == 0xFF00
+        val isV4Mapped = ipv6.take(5).all { it == 0 } && ipv6[5] == 0xFFFF
+        val isV4Compat = ipv6.take(6).all { it == 0 } && !allZero && !isLoopback
+        val isNat64WellKnown = ipv6[0] == 0x0064 && ipv6[1] == 0xFF9B && ipv6.slice(2..5).all { it == 0 }
+        val isNat64Local = ipv6[0] == 0x0064 && ipv6[1] == 0xFF9B && ipv6[2] == 0x0001
+        val is6to4 = ipv6[0] == 0x2002
+        val isTeredo = ipv6[0] == 0x2001 && ipv6[1] == 0x0000
+        if (allZero || isLoopback || isLinkLocal || isUla || isMulticast || isNat64Local || isTeredo) {
+            return true
+        }
+        if (isV4Mapped || isV4Compat || isNat64WellKnown) {
+            val a = ipv6[6] ushr 8
+            val b = ipv6[6] and 0xFF
+            if (isBlockedIpv4(a, b)) return true
+        }
+        if (is6to4) {
+            val a = ipv6[1] ushr 8
+            val b = ipv6[1] and 0xFF
+            if (isBlockedIpv4(a, b)) return true
+        }
+        return false
+    }
+
+    internal fun isBlockedInetAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) {
+            return true
+        }
+        return when (addr) {
+            is Inet4Address -> {
+                val raw = addr.address
+                isBlockedIpv4(raw[0].toInt() and 0xFF, raw[1].toInt() and 0xFF)
+            }
+            is Inet6Address -> {
+                val raw = addr.address
+                val hextets = IntArray(8) { i ->
+                    ((raw[i * 2].toInt() and 0xFF) shl 8) or (raw[i * 2 + 1].toInt() and 0xFF)
+                }
+                isBlockedIpv6Hextets(hextets)
+            }
+            else -> true
+        }
+    }
+
+    private fun isNonCanonicalIpv4(lower: String): Boolean {
+        if (lower.startsWith("0x")) return true
+        if (lower.all(Char::isDigit) && lower.isNotEmpty()) return true
+        val parts = lower.split('.')
+        if (parts.size in 2..4 && parts.all { p ->
+                p.isNotEmpty() && (p.all(Char::isDigit) || p.startsWith("0x"))
+            }
+        ) {
+            if (parts.size != 4) return true
+            if (parts.any { p -> p.startsWith("0x") || (p.length > 1 && p.startsWith("0")) }) return true
+        }
+        return false
+    }
 
     private fun parseIpv6Hextets(input: String): IntArray? {
         val raw = input.removePrefix("[").removeSuffix("]")
@@ -119,24 +203,17 @@ object SubscriptionParser {
             return false
         }
         val lower = trimmed.lowercase(Locale.ROOT).trimEnd('.').removePrefix("[").removeSuffix("]")
-        if (lower == "localhost" || lower.endsWith(".localhost") || lower == "metadata.google.internal") {
+        if (lower == "localhost" || lower.endsWith(".localhost") ||
+            lower == "metadata.google.internal" || lower.endsWith(".internal")
+        ) {
             return false
         }
         val ipv6 = parseIpv6Hextets(lower)
         if (ipv6 != null) {
-            val allZero = ipv6.all { it == 0 }
-            val isLoopback = ipv6.take(7).all { it == 0 } && ipv6[7] == 1
-            val isLinkLocal = (ipv6[0] and 0xFFC0) == 0xFE80
-            val isV4Mapped = ipv6.take(5).all { it == 0 } && ipv6[5] == 0xFFFF
-            if (allZero || isLoopback || isLinkLocal) return false
-            if (isV4Mapped) {
-                val a = ipv6[6] ushr 8
-                val b = ipv6[6] and 0xFF
-                if (isBlockedIpv4(a, b)) return false
-            }
-            return true
+            return !isBlockedIpv6Hextets(ipv6)
         }
         if (lower.contains(':')) return false
+        if (isNonCanonicalIpv4(lower)) return false
         val parts = lower.split('.')
         if (parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.length <= 3 && p.all(Char::isDigit) }) {
             val octets = parts.map { it.toIntOrNull() ?: return false }
@@ -194,10 +271,30 @@ object SubscriptionParser {
         return false
     }
 
+    /** OkHttp DNS validator/pinner that blocks DNS rebinding & resolved private/loopback/reserved IPs. */
+    internal val ssrfSafeDns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            if (!isValidServerHost(hostname)) {
+                throw UnknownHostException("Blocked host: $hostname")
+            }
+            val resolved = Dns.SYSTEM.lookup(hostname)
+            if (resolved.isEmpty()) {
+                throw UnknownHostException("No addresses for host: $hostname")
+            }
+            for (addr in resolved) {
+                if (isBlockedInetAddress(addr)) {
+                    throw UnknownHostException("Blocked resolved address for host")
+                }
+            }
+            return resolved
+        }
+    }
+
     private val httpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .dns(ssrfSafeDns)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
@@ -211,7 +308,14 @@ object SubscriptionParser {
         val locale: String,
     )
 
-    private fun resolveDeviceIdentity(context: Context?): DeviceIdentity {
+    internal fun deriveOriginHwid(rawSeed: String, host: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(rawSeed.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
+        val digest = mac.doFinal("astat-android:${host.trim().lowercase(Locale.ROOT)}".toByteArray(StandardCharsets.UTF_8))
+        return digest.take(16).joinToString("") { "%02x".format(it) } // 32 hex chars, unlinkable across origins
+    }
+
+    private fun resolveDeviceIdentity(context: Context?, targetHost: String): DeviceIdentity {
         val rawId = runCatching {
             if (context == null) null
             else Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
@@ -228,9 +332,7 @@ object SubscriptionParser {
             }.getOrNull()
             ?: "unknown-android"
 
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("astat-android:$rawId".toByteArray(StandardCharsets.UTF_8))
-        val hwid = digest.take(16).joinToString("") { "%02x".format(it) } // 32 hex chars
+        val hwid = deriveOriginHwid(rawId, targetHost)
 
         val verOs = Build.VERSION.RELEASE?.trim().orEmpty().ifEmpty { Build.VERSION.SDK_INT.toString() }
         val model = Build.MODEL?.trim().orEmpty().ifEmpty { "Android" }.take(64)
@@ -249,10 +351,15 @@ object SubscriptionParser {
         ua: String,
         device: DeviceIdentity?,
         sendMikanHeaders: Boolean,
+        allowInsecureHttp: Boolean,
         callRef: AtomicReference<Call?>?,
     ): Response {
         val initialParsed = initialUrl.toHttpUrlOrNull()
             ?: error("Некорректная ссылка подписки")
+        val initialHttps = initialParsed.scheme == "https"
+        if (!initialHttps && !(allowInsecureHttp && initialParsed.scheme == "http")) {
+            error("Небезопасные ссылки http:// заблокированы")
+        }
         if (!isValidServerHost(initialParsed.host)) {
             error("Недопустимый адрес сервера подписки")
         }
@@ -260,7 +367,8 @@ object SubscriptionParser {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
             val parsed = currentUrl.toHttpUrlOrNull() ?: error("Некорректный адрес перенаправления")
-            if (parsed.scheme != "https") {
+            val isHttps = parsed.scheme == "https"
+            if (!isHttps && !(hop == 0 && allowInsecureHttp && parsed.scheme == "http")) {
                 error("Перенаправление на небезопасный протокол ${parsed.scheme}:// заблокировано")
             }
             if (!isValidServerHost(parsed.host)) {
@@ -272,7 +380,7 @@ object SubscriptionParser {
                 .header("User-Agent", ua)
                 .get()
             // Never leak device identity headers across cross-host redirects or over non-HTTPS.
-            if (device != null && sameHost) {
+            if (isHttps && device != null && sameHost) {
                 builder
                     .header("x-hwid", device.hwid)
                     .header("x-device-os", device.os)
@@ -280,7 +388,7 @@ object SubscriptionParser {
                     .header("x-device-model", device.model)
                     .header("x-device-locale", device.locale)
             }
-            if (sendMikanHeaders && sameHost) {
+            if (isHttps && sendMikanHeaders && sameHost) {
                 builder
                     .header("X-Mikan-App", "ASTAT/${AppBrand.RELEASE_VERSION}")
                     .header("X-Mikan-Features", "groups, conn")
@@ -306,16 +414,19 @@ object SubscriptionParser {
         url: String,
         fallbackGroup: String,
         context: Context? = null,
-        sendDeviceIdentity: Boolean = true,
+        sendDeviceIdentity: Boolean = false,
+        allowInsecureHttp: Boolean = false,
         callRef: AtomicReference<Call?>? = null,
     ): Result<SubscriptionFetchResult> {
         val cleanUrl = url.trim()
-        if (cleanUrl.startsWith("http://", ignoreCase = true)) {
+        val isHttp = cleanUrl.startsWith("http://", ignoreCase = true)
+        val isHttps = cleanUrl.startsWith("https://", ignoreCase = true)
+        if (isHttp && !allowInsecureHttp) {
             return Result.failure(
                 IllegalArgumentException("Небезопасные ссылки http:// не поддерживаются — используйте https://")
             )
         }
-        if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
+        if (!isHttps && !isHttp) {
             return Result.failure(IllegalArgumentException("Ссылка подписки должна начинаться с https://"))
         }
         val parsedInitial = cleanUrl.toHttpUrlOrNull()
@@ -324,21 +435,25 @@ object SubscriptionParser {
             return Result.failure(IllegalArgumentException("Недопустимый адрес сервера подписки"))
         }
 
-        val device = if (sendDeviceIdentity) resolveDeviceIdentity(context) else null
+        val device = if (sendDeviceIdentity && isHttps) resolveDeviceIdentity(context, parsedInitial.host) else null
         val coreVer = runCatching { com.github.kr328.clash.core.CitrusEngine.coreVersion() }
             .getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "citrus"
         val nativeAstatUa = "ASTAT/${AppBrand.RELEASE_VERSION}/Android (citrus/$coreVer; webrtc)"
         val attempts = listOf(
-            nativeAstatUa to true,
+            nativeAstatUa to isHttps,
             AppBrand.userAgent(AppBrand.RELEASE_VERSION) to false,
         )
 
         var lastError = "Не удалось загрузить подписку"
         for ((ua, sendMikanHeaders) in attempts) {
+            var shouldRetryFallbackUa = false
             try {
-                executeSubscriptionGet(cleanUrl, ua, device, sendMikanHeaders, callRef).use { resp ->
+                executeSubscriptionGet(cleanUrl, ua, device, sendMikanHeaders, allowInsecureHttp, callRef).use { resp ->
                     if (!resp.isSuccessful) {
                         lastError = "Сервер подписки вернул HTTP ${resp.code}"
+                        // Retry with fallback UA only when server rejects the UA/auth/format,
+                        // never on 5xx server outages to avoid doubling failure latency.
+                        shouldRetryFallbackUa = resp.code in listOf(401, 403, 404, 406, 415)
                         return@use
                     }
                     val contentLen = resp.body?.contentLength() ?: -1L
@@ -392,12 +507,16 @@ object SubscriptionParser {
                         )
                     }
                     lastError = "Подписка загружена, но валидные серверы не найдены"
+                    shouldRetryFallbackUa = true
                 }
             } catch (e: Exception) {
                 lastError = "Ошибка загрузки (${e.javaClass.simpleName})"
+                // Fast-fail on timeouts, DNS failures, and connection errors (no 2x wait).
+                shouldRetryFallbackUa = false
             } finally {
                 callRef?.set(null)
             }
+            if (!shouldRetryFallbackUa) break
         }
         return Result.failure(IllegalStateException(lastError))
     }
@@ -437,13 +556,16 @@ object SubscriptionParser {
             extractYamlProxies(trimmed, group, out, seenIds)
         }
 
-        for (rawLine in trimmed.lines()) {
-            if (out.size >= MAX_PARSED_NODES) break
-            val clean = rawLine.trim().removePrefix("-").trim()
-            if (clean.isEmpty() || clean.startsWith("#") || clean.startsWith("//")) continue
-            parseUri(clean, group)?.let { node ->
-                if (seenIds.add(node.id)) {
-                    out.add(node)
+        if (out.isEmpty()) {
+            var lineCount = 0
+            for (rawLine in trimmed.lineSequence()) {
+                if (++lineCount > MAX_YAML_LINES || out.size >= MAX_PARSED_NODES) break
+                val clean = rawLine.trim().removePrefix("-").trim()
+                if (clean.isEmpty() || clean.startsWith("#") || clean.startsWith("//")) continue
+                parseUri(clean, group)?.let { node ->
+                    if (seenIds.add(node.id)) {
+                        out.add(node)
+                    }
                 }
             }
         }
@@ -542,8 +664,9 @@ object SubscriptionParser {
             }
         }
 
-        for (rawLine in text.lines()) {
-            if (out.size >= MAX_PARSED_NODES) break
+        var lineCount = 0
+        for (rawLine in text.lineSequence()) {
+            if (++lineCount > MAX_YAML_LINES || out.size >= MAX_PARSED_NODES) break
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
             if (trimmed == "proxies:") {
@@ -560,7 +683,7 @@ object SubscriptionParser {
                 val body = trimmed.removePrefix("-").trim()
                 val sk = subKey
                 if (sk != null && indent > sk.first && !body.startsWith("{") && !body.contains(":")) {
-                    if (body.isNotEmpty()) subList.add(parseYamlScalar(body))
+                    if (body.isNotEmpty() && subList.size < MAX_YAML_LIST_ITEMS) subList.add(parseYamlScalar(body))
                     continue
                 }
                 flushItem()
@@ -576,7 +699,7 @@ object SubscriptionParser {
                     val idx = body.indexOf(':')
                     val k = body.substring(0, idx).trim().trim('"', '\'')
                     val v = body.substring(idx + 1).trim()
-                    if (v.isNotEmpty()) current[k] = parseYamlScalar(v)
+                    if (v.isNotEmpty() && current.size < MAX_YAML_KEYS_PER_NODE) current[k] = parseYamlScalar(v)
                 }
             } else if (trimmed.contains(":")) {
                 val idx = trimmed.indexOf(':')
@@ -586,7 +709,9 @@ object SubscriptionParser {
                 val nk = subNestedKey
                 if (nk != null) {
                     if (indent > nk.first) {
-                        if (valStr.isNotEmpty()) subNestedMap[key] = parseYamlScalar(valStr)
+                        if (valStr.isNotEmpty() && subNestedMap.size < MAX_YAML_KEYS_PER_NODE) {
+                            subNestedMap[key] = parseYamlScalar(valStr)
+                        }
                         continue
                     } else {
                         flushNested()
@@ -598,7 +723,7 @@ object SubscriptionParser {
                     if (indent > sk.first) {
                         if (valStr.isEmpty()) {
                             subNestedKey = indent to key
-                        } else {
+                        } else if (subMap.size < MAX_YAML_KEYS_PER_NODE) {
                             subMap[key] = parseYamlScalar(valStr)
                         }
                         continue
@@ -609,7 +734,7 @@ object SubscriptionParser {
 
                 if (valStr.isEmpty()) {
                     subKey = indent to key
-                } else {
+                } else if (current.size < MAX_YAML_KEYS_PER_NODE) {
                     current[key] = parseYamlScalar(valStr)
                 }
             }
@@ -623,7 +748,10 @@ object SubscriptionParser {
         val clean = raw.trim()
         if (depth < MAX_YAML_SCALAR_DEPTH && clean.startsWith("[") && clean.endsWith("]") && clean.length >= 2) {
             val inner = clean.substring(1, clean.length - 1)
-            val items = inner.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            val items = inner.split(',', limit = MAX_YAML_LIST_ITEMS + 1)
+                .take(MAX_YAML_LIST_ITEMS)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
                 .map { parseYamlScalar(it, depth + 1) }
             return JsonArray(items)
         }
@@ -1233,12 +1361,14 @@ object SubscriptionParser {
     }
 
     private fun isValidBrokerUrl(raw: String): Boolean {
-        val uri = runCatching { java.net.URI.create(raw) }.getOrNull() ?: return false
-        if (!uri.rawUserInfo.isNullOrEmpty()) return false
-        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
-        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
-        if (scheme == "https") return true
-        return scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1")
+        val parsed = raw.trim().toHttpUrlOrNull() ?: return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        val scheme = parsed.scheme.lowercase(Locale.ROOT)
+        val host = parsed.host.lowercase(Locale.ROOT)
+        if (scheme == "https") return isValidServerHost(host)
+        return BuildConfig.DEBUG &&
+            scheme == "http" &&
+            (host == "localhost" || host == "127.0.0.1" || host == "::1")
     }
 
     private fun parseSsUri(raw: String, group: String): ServerNode? {
@@ -1489,12 +1619,14 @@ object SubscriptionParser {
 
     private fun parseQueryMap(query: String): Map<String, String> {
         val map = linkedMapOf<String, String>()
-        for (pair in query.split("&")) {
+        var count = 0
+        for (pair in query.split('&', limit = MAX_QUERY_PARAMS + 1)) {
+            if (++count > MAX_QUERY_PARAMS) break
             if (pair.isEmpty()) continue
             val eq = pair.indexOf('=')
             if (eq > 0) {
-                val k = percentDecode(pair.substring(0, eq)).lowercase(Locale.ROOT)
-                val v = percentDecode(pair.substring(eq + 1))
+                val k = percentDecode(pair.substring(0, eq).take(64)).lowercase(Locale.ROOT)
+                val v = percentDecode(pair.substring(eq + 1).take(MAX_QUERY_VALUE_LEN))
                 map[k] = v
             }
         }
@@ -1509,15 +1641,35 @@ object SubscriptionParser {
         raw.takeWhile { it.isDigit() }.toIntOrNull()?.takeIf { it > 0 }
 
     private fun decodeBase64Any(raw: String): ByteArray? {
-        val compact = raw.filterNot { it.isWhitespace() }
-        if (compact.isEmpty()) return null
-        val padded = when (compact.length % 4) {
-            2 -> "$compact=="
-            3 -> "$compact="
-            else -> compact
+        if (raw.length > MAX_SUBSCRIPTION_BYTES) return null
+        val compact = StringBuilder(minOf(raw.length, MAX_SUBSCRIPTION_BYTES))
+        var hasUrlChars = false
+        for (ch in raw) {
+            if (ch.isWhitespace()) continue
+            when {
+                ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '=' -> compact.append(ch)
+                ch == '+' || ch == '/' -> compact.append(ch)
+                ch == '-' || ch == '_' -> {
+                    hasUrlChars = true
+                    compact.append(ch)
+                }
+                else -> return null
+            }
+            if (compact.length > MAX_SUBSCRIPTION_BYTES) return null
         }
-        return runCatching { Base64.getDecoder().decode(padded) }.getOrNull()
-            ?: runCatching { Base64.getUrlDecoder().decode(padded) }.getOrNull()
+        if (compact.isEmpty()) return null
+        val rem = compact.length % 4
+        if (rem == 1) return null
+        if (rem == 2) compact.append("==")
+        else if (rem == 3) compact.append('=')
+        val str = compact.toString()
+        val decoded = if (hasUrlChars) {
+            runCatching { Base64.getUrlDecoder().decode(str) }.getOrNull()
+        } else {
+            runCatching { Base64.getDecoder().decode(str) }.getOrNull()
+                ?: runCatching { Base64.getUrlDecoder().decode(str) }.getOrNull()
+        }
+        return decoded?.takeIf { it.size <= MAX_SUBSCRIPTION_BYTES }
     }
 
     fun stableId(prefix: String, seed: String): String {

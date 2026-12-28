@@ -378,7 +378,7 @@ half4 main(float2 fragCoord) {
         // 7: Crystal combo — hero octahedron + 4 flanking crystal shards
         float2 q = rot2(p, sin(t * 0.09) * 0.14 + 0.08 * connM);
         float d = sdDiamond2(q, 0.34, 0.075);
-        float2 fNorm = normalize(float2(mix(-0.75, 0.75, smoothstep(-0.01, 0.01, q.x)), q.y * 0.85));
+        float2 fNorm = normalize(float2(mix(-0.75, 0.75, smoothstep(-0.01, 0.01, q.x)), q.y * 0.85) + float2(0.0001));
         float3 hero = shadeGlassVolume(d, fNorm, clamp(length(q) / 0.42, 0.0, 1.0), (q.x * 0.7 + q.y * 0.5 - 0.18 * sin(t * 0.22)) / 0.092, (q.x - q.y) * 0.8 + t * speed * 0.9, cPrim, cSec, cHi, Lkey, Lrim, rgbStr, isDark)
                     + cHi * exp(-abs(q.x) * 32.0) * (1.0 - smoothstep(-0.004, 0.004, d)) * (isDark > 0.5 ? 0.22 : 0.18);
         float2 q1 = rot2(p - float2(-0.34, -0.56), -0.32);

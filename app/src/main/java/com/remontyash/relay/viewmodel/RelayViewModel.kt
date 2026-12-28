@@ -77,6 +77,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 class RelayViewModel(application: Application) : AndroidViewModel(application) {
@@ -158,7 +160,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private var geoJob: Job? = null
     private var pulseJob: Job? = null
     private var leakAuditJob: Job? = null
-    private val activeSubCall = AtomicReference<Call?>(null)
+    private val activeSubCalls = ConcurrentHashMap<String, AtomicReference<Call?>>()
     private var powerSaveReceiver: BroadcastReceiver? = null
     private var animScaleObserver: ContentObserver? = null
 
@@ -212,7 +214,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        activeSubCall.getAndSet(null)?.cancel()
+        activeSubCalls.values.forEach { it.getAndSet(null)?.cancel() }
+        activeSubCalls.clear()
         val app = getApplication<Application>()
         powerSaveReceiver?.let { runCatching { app.unregisterReceiver(it) } }
         powerSaveReceiver = null
@@ -429,7 +432,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 val snapshot = _storedState.value
                 val plain = backupJson.encodeToString(StoredRelayState.serializer(), snapshot)
                     .toByteArray(StandardCharsets.UTF_8)
-                val encrypted = BackupCrypto.encrypt(plain, passphrase)
+                val encrypted = try {
+                    BackupCrypto.encrypt(plain, passphrase)
+                } finally {
+                    plain.fill(0)
+                }
                 val out = getApplication<Application>().contentResolver.openOutputStream(uri)
                     ?: error("Не удалось открыть файл для записи")
                 out.use { it.write(encrypted); it.flush() }
@@ -462,9 +469,44 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     out.toByteArray()
                 }
                 val plain = BackupCrypto.decrypt(bytes, passphrase)
-                val restored = backupJson.decodeFromString(
-                    StoredRelayState.serializer(),
-                    plain.toString(StandardCharsets.UTF_8),
+                val restoredRaw = try {
+                    backupJson.decodeFromString(
+                        StoredRelayState.serializer(),
+                        plain.toString(StandardCharsets.UTF_8),
+                    )
+                } finally {
+                    plain.fill(0)
+                }
+                // Re-validate restored security settings, URLs, custom rules, and nodes (never weaken local policy silently).
+                val currentSettings = _storedState.value.settings
+                val allowHttpLocal = currentSettings.allowInsecureHttpSubscriptions
+                val safeSubs = restoredRaw.subscriptions.filter { sub ->
+                    val parsed = sub.url.trim().toHttpUrlOrNull() ?: return@filter false
+                    val schemeOk = parsed.scheme == "https" || (allowHttpLocal && parsed.scheme == "http")
+                    schemeOk && SubscriptionParser.isValidServerHost(parsed.host)
+                }
+                val safeNodes = restoredRaw.nodes.filter { node ->
+                    node.port in 1..65535 &&
+                        (node.turn != null || SubscriptionParser.isValidServerHost(node.server))
+                }
+                val safeCustomDns = restoredRaw.settings.customDnsUrl.takeIf {
+                    it.isBlank() || CitrusConfigBuilder.validateCustomDnsUrl(it) == null
+                }.orEmpty()
+                val safeRules = restoredRaw.settings.customRules
+                    .take(200)
+                    .mapNotNull(CitrusConfigBuilder::validateCustomRule)
+                    .distinct()
+                val safeSettings = restoredRaw.settings.copy(
+                    rejectInsecureTls = currentSettings.rejectInsecureTls || restoredRaw.settings.rejectInsecureTls,
+                    sendDeviceIdentity = currentSettings.sendDeviceIdentity && restoredRaw.settings.sendDeviceIdentity,
+                    allowInsecureHttpSubscriptions = allowHttpLocal,
+                    customDnsUrl = safeCustomDns,
+                    customRules = safeRules,
+                )
+                val restored = restoredRaw.copy(
+                    settings = safeSettings,
+                    subscriptions = safeSubs,
+                    nodes = safeNodes,
                 )
                 persistMutex.withLock {
                     repo.saveState(restored)
@@ -483,6 +525,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     fun setAutoPingFailover(enabled: Boolean) = updateSettings { it.copy(autoPingFailover = enabled) }
     fun setCompactServerList(compact: Boolean) = updateSettings { it.copy(compactServerList = compact) }
     fun setSendDeviceIdentity(enabled: Boolean) = updateSettings { it.copy(sendDeviceIdentity = enabled) }
+    fun setAllowInsecureHttpSubscriptions(enabled: Boolean) = updateSettings {
+        it.copy(allowInsecureHttpSubscriptions = enabled)
+    }
 
     fun setIpv6Enabled(enabled: Boolean) = updateTunnelSetting { it.copy(ipv6Enabled = enabled) }
     fun setBypassLan(enabled: Boolean) = updateTunnelSetting { it.copy(bypassLan = enabled) }
@@ -627,12 +672,18 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     fun addSubscription(nameInput: String, urlInput: String) {
         val url = urlInput.trim()
         if (url.isEmpty()) return
-        if (url.startsWith("http://", ignoreCase = true)) {
-            _bannerMessage.value = "Небезопасные ссылки http:// не поддерживаются — используйте https://"
+        val allowHttp = _storedState.value.settings.allowInsecureHttpSubscriptions
+        if (url.startsWith("http://", ignoreCase = true) && !allowHttp) {
+            _bannerMessage.value = "Небезопасные ссылки http:// не поддерживаются — используйте https:// или включите разрешение в настройках"
             return
         }
-        if (!url.startsWith("https://", ignoreCase = true)) {
+        if (!url.startsWith("https://", ignoreCase = true) && !(allowHttp && url.startsWith("http://", ignoreCase = true))) {
             _bannerMessage.value = "Ссылка подписки должна начинаться с https://"
+            return
+        }
+        val parsed = url.toHttpUrlOrNull()
+        if (parsed == null || !SubscriptionParser.isValidServerHost(parsed.host)) {
+            _bannerMessage.value = "Недопустимый адрес сервера подписки"
             return
         }
         val subId = SubscriptionParser.stableId("sub", url)
@@ -647,23 +698,34 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshSubscription(subId: String) {
         val sub = _storedState.value.subscriptions.firstOrNull { it.id == subId } ?: return
-        activeSubCall.getAndSet(null)?.cancel()
-        subsJob?.cancel()
+        activeSubCalls.remove(subId)?.getAndSet(null)?.cancel()
+        val callRef = AtomicReference<Call?>(null)
+        activeSubCalls[subId] = callRef
         subsJob = viewModelScope.launch {
             val currentJob = coroutineContext[Job]
             _updatingSubs.value = true
             try {
                 val sendIdentity = _storedState.value.settings.sendDeviceIdentity
+                val allowHttp = _storedState.value.settings.allowInsecureHttpSubscriptions
                 val result = withContext(Dispatchers.IO) {
                     SubscriptionParser.fetchSubscription(
                         url = sub.url,
                         fallbackGroup = sub.name,
                         context = getApplication(),
                         sendDeviceIdentity = sendIdentity,
-                        callRef = activeSubCall,
+                        allowInsecureHttp = allowHttp,
+                        callRef = callRef,
                     )
                 }
                 result.onSuccess { res ->
+                    if (res.nodes.isEmpty()) {
+                        val failedSub = sub.copy(lastError = "Подписка вернула пустой список серверов")
+                        updateState { st ->
+                            st.copy(subscriptions = st.subscriptions.map { if (it.id == subId) failedSub else it })
+                        }
+                        _bannerMessage.value = "Подписка «${sub.name}» вернула пустой список — кэш сохранён"
+                        return@onSuccess
+                    }
                     val updatedSub = sub.copy(
                         name = res.title ?: sub.name,
                         updatedAt = SubscriptionParser.nowLabel(),
@@ -709,6 +771,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     _bannerMessage.value = err.message ?: "Не удалось обновить подписку"
                 }
             } finally {
+                activeSubCalls.remove(subId, callRef)
+                callRef.set(null)
                 if (subsJob === currentJob) {
                     _updatingSubs.value = false
                 }
@@ -719,7 +783,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshAllSubscriptions() {
         val subs = _storedState.value.subscriptions
         if (subs.isEmpty()) return
-        activeSubCall.getAndSet(null)?.cancel()
         subsJob?.cancel()
         subsJob = viewModelScope.launch {
             val currentJob = coroutineContext[Job]
@@ -727,16 +790,32 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 for (sub in subs) {
                     val sendIdentity = _storedState.value.settings.sendDeviceIdentity
-                    val res = withContext(Dispatchers.IO) {
-                        SubscriptionParser.fetchSubscription(
-                            url = sub.url,
-                            fallbackGroup = sub.name,
-                            context = getApplication(),
-                            sendDeviceIdentity = sendIdentity,
-                            callRef = activeSubCall,
-                        )
+                    val allowHttp = _storedState.value.settings.allowInsecureHttpSubscriptions
+                    val callRef = AtomicReference<Call?>(null)
+                    activeSubCalls[sub.id] = callRef
+                    val res = try {
+                        withContext(Dispatchers.IO) {
+                            SubscriptionParser.fetchSubscription(
+                                url = sub.url,
+                                fallbackGroup = sub.name,
+                                context = getApplication(),
+                                sendDeviceIdentity = sendIdentity,
+                                allowInsecureHttp = allowHttp,
+                                callRef = callRef,
+                            )
+                        }
+                    } finally {
+                        activeSubCalls.remove(sub.id, callRef)
+                        callRef.set(null)
                     }
                     res.onSuccess { fetched ->
+                        if (fetched.nodes.isEmpty()) {
+                            val failedSub = sub.copy(lastError = "Подписка вернула пустой список серверов")
+                            updateState { st ->
+                                st.copy(subscriptions = st.subscriptions.map { if (it.id == sub.id) failedSub else it })
+                            }
+                            return@onSuccess
+                        }
                         val updatedSub = sub.copy(
                             name = fetched.title ?: sub.name,
                             updatedAt = SubscriptionParser.nowLabel(),

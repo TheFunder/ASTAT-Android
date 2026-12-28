@@ -135,6 +135,8 @@ object TurnBridgeManager {
             }
         }
 
+        require(listenPort in 1..65535) { "Invalid TURN bridge port" }
+        require(peer.isNotBlank() && !peer.any { it.isWhitespace() || it.isISOControl() }) { "Invalid TURN peer" }
         val listenAddr = "127.0.0.1:$listenPort"
         val configPayload = buildJsonObject {
             put("source", JsonPrimitive(source.lowercase()))

@@ -186,10 +186,21 @@ fun QrScannerDialog(
     }
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val disposed = remember { AtomicBoolean(false) }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var boundUseCases by remember { mutableStateOf<List<androidx.camera.core.UseCase>>(emptyList()) }
     DisposableEffect(Unit) {
         onDispose {
+            disposed.set(true)
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
-            analysisExecutor.shutdown()
+            runCatching {
+                if (boundUseCases.isNotEmpty()) {
+                    boundProvider?.unbind(*boundUseCases.toTypedArray())
+                }
+            }
+            boundUseCases = emptyList()
+            boundCamera = null
+            analysisExecutor.shutdownNow()
         }
     }
 
@@ -227,8 +238,10 @@ fun QrScannerDialog(
                             }
                             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                             cameraProviderFuture.addListener({
+                                if (disposed.get()) return@addListener
                                 runCatching {
                                     val provider = cameraProviderFuture.get()
+                                    if (disposed.get()) return@addListener
                                     val preview = Preview.Builder().build().also {
                                         it.surfaceProvider = previewView.surfaceProvider
                                     }
@@ -238,10 +251,12 @@ fun QrScannerDialog(
                                         .also { imgAnalysis ->
                                             imgAnalysis.setAnalyzer(analysisExecutor) { proxy ->
                                                 try {
-                                                    if (!scanConsumed.get()) {
+                                                    if (!disposed.get() && !scanConsumed.get()) {
                                                         val text = QrCodeDecoder.decodeImageProxy(proxy)
-                                                        if (text != null) {
-                                                            previewView.post { handleDecodedText(text) }
+                                                        if (text != null && !disposed.get()) {
+                                                            previewView.post {
+                                                                if (!disposed.get()) handleDecodedText(text)
+                                                            }
                                                         }
                                                     }
                                                 } finally {
@@ -249,17 +264,23 @@ fun QrScannerDialog(
                                                 }
                                             }
                                         }
-                                    provider.unbindAll()
+                                    if (boundUseCases.isNotEmpty()) {
+                                        runCatching { provider.unbind(*boundUseCases.toTypedArray()) }
+                                    }
                                     val cam = provider.bindToLifecycle(
                                         lifecycleOwner,
                                         CameraSelector.DEFAULT_BACK_CAMERA,
                                         preview,
                                         analysis,
                                     )
+                                    boundProvider = provider
+                                    boundUseCases = listOf(preview, analysis)
                                     boundCamera = cam
                                     hasFlash = cam.cameraInfo.hasFlashUnit()
                                 }.onFailure {
-                                    statusError = "Не удалось открыть камеру на устройстве"
+                                    if (!disposed.get()) {
+                                        statusError = "Не удалось открыть камеру на устройстве"
+                                    }
                                 }
                             }, ContextCompat.getMainExecutor(ctx))
                             previewView

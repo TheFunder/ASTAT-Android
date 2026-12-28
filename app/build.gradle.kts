@@ -9,8 +9,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-val appVersionName = "6.2.1"
-val appBaseVersionCode = 60201
+val appVersionName = "6.2.3"
+val appBaseVersionCode = 60203
 
 val abiVersionCodes = mapOf(
     "armeabi-v7a" to 1,
@@ -27,7 +27,7 @@ val hasReleaseKeystore = keystoreProps.getProperty("storeFile")?.let {
 } == true
 
 if (!hasReleaseKeystore) {
-    logger.warn("WARNING: keystore.properties or release keystore missing — release build type would fall back to debug signing.")
+    logger.warn("WARNING: keystore.properties or release keystore missing — release signing tasks will fail closed.")
 }
 
 val supportedAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -83,7 +83,7 @@ android {
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
-                signingConfigs.getByName("debug")
+                null
             }
             isMinifyEnabled = true
             isShrinkResources = true
@@ -134,6 +134,22 @@ androidComponents {
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+// M-02: Fail closed on any release APK/AAB packaging task when release keystore is missing.
+tasks.matching { task ->
+    val n = task.name
+    n.contains("Release", ignoreCase = true) &&
+        (n.startsWith("assemble") || n.startsWith("bundle") || n.startsWith("package") || n.startsWith("validateSigning"))
+}.configureEach {
+    doFirst {
+        if (!hasReleaseKeystore) {
+            throw GradleException(
+                "Release signing failed closed: keystore.properties or release keystore is missing. " +
+                    "Refusing to fall back to debug signing."
+            )
+        }
     }
 }
 

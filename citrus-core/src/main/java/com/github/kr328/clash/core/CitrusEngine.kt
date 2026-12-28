@@ -245,11 +245,28 @@ object CitrusEngine {
         val trimmed = raw.trim()
         require(trimmed.isNotEmpty() && trimmed.length <= 264) { "Invalid socket address length" }
         val lastColon = trimmed.lastIndexOf(':')
-        require(lastColon > 0) { "Invalid socket address: $raw" }
+        require(lastColon > 0) { "Invalid socket address format" }
         val host = trimmed.substring(0, lastColon).trim('[', ']')
-        require(host.isNotEmpty() && !host.any { it.isWhitespace() || it.isISOControl() }) { "Invalid socket host" }
+        require(isNumericIpLiteral(host)) { "Socket host must be a numeric IP literal" }
         val port = trimmed.substring(lastColon + 1).toIntOrNull()
         require(port != null && port in 1..65535) { "Invalid socket port" }
         return InetSocketAddress(InetAddress.getByName(host), port)
+    }
+
+    private fun isNumericIpLiteral(host: String): Boolean {
+        if (host.isEmpty() || host.length > 45 || host.any { it.isWhitespace() || it.isISOControl() }) {
+            return false
+        }
+        val withoutZone = host.substringBefore('%')
+        if (withoutZone.contains(':')) {
+            // Strict IPv6 literal: only hex digits, colons, and dots (for IPv4-mapped)
+            return withoutZone.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+        }
+        val parts = withoutZone.split('.')
+        if (parts.size != 4) return false
+        return parts.all { p ->
+            p.isNotEmpty() && p.length <= 3 && p.all(Char::isDigit) && (p.length == 1 || p[0] != '0') &&
+                (p.toIntOrNull() in 0..255)
+        }
     }
 }

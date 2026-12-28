@@ -1,6 +1,11 @@
 param(
-    [string]$VkTurnDir = "C:\Users\vladi\.gemini\antigravity\scratch\vkturn-bridge",
-    [string]$NdkDir = "$env:LOCALAPPDATA\Android\Sdk\ndk\28.2.13676358",
+    [string]$VkTurnDir = $(if ($env:VKTURN_BRIDGE_DIR) { $env:VKTURN_BRIDGE_DIR } else { Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "vkturn-bridge" }),
+    [string]$NdkDir = $(
+        if ($env:ANDROID_NDK_HOME) { $env:ANDROID_NDK_HOME }
+        elseif ($env:ANDROID_NDK_ROOT) { $env:ANDROID_NDK_ROOT }
+        elseif ($env:ANDROID_HOME) { Join-Path $env:ANDROID_HOME "ndk\28.2.13676358" }
+        else { Join-Path $env:LOCALAPPDATA "Android\Sdk\ndk\28.2.13676358" }
+    ),
     [string]$Abis = "arm64-v8a,armeabi-v7a,x86_64"
 )
 

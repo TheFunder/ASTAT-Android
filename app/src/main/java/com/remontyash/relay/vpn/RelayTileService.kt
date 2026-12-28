@@ -50,6 +50,14 @@ class RelayTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (isLocked) {
+            unlockAndRun { handleTileClick() }
+        } else {
+            handleTileClick()
+        }
+    }
+
+    private fun handleTileClick() {
         val currentState = RelayVpnService.runtimeState.value.connectionState
         when (currentState) {
             ConnectionState.Connected, ConnectionState.Connecting -> {

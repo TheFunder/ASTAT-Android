@@ -98,6 +98,14 @@ object CitrusConfigBuilder {
         "request-timeout",
         "max-udp-relay-packet-size",
         "fast-open",
+        "disable-mtu-discovery",
+        "udp-mtu",
+        "bbr-profile",
+        "cwnd",
+        "initial-stream-receive-window",
+        "max-stream-receive-window",
+        "initial-connection-receive-window",
+        "max-connection-receive-window",
         "ip",
         "ipv6",
         "private-key",
@@ -183,9 +191,41 @@ object CitrusConfigBuilder {
         return if (validateCustomDnsUrl(trimmed) == null) trimmed else null
     }
 
+    private val MAX_CUSTOM_RULES = 200
+    private val MAX_RULE_LEN = 256
+    private val MAX_RAW_NESTED_DEPTH = 4
+    private val MAX_RAW_NESTED_ENTRIES = 32
+
+    private fun isValidCidr(raw: String, ipv6: Boolean): Boolean {
+        val slash = raw.indexOf('/')
+        if (slash <= 0 || slash != raw.lastIndexOf('/')) return false
+        val ipPart = raw.substring(0, slash)
+        val prefix = raw.substring(slash + 1).toIntOrNull() ?: return false
+        return if (ipv6) {
+            prefix in 0..128 && ipPart.contains(':') &&
+                ipPart.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+        } else {
+            val parts = ipPart.split('.')
+            prefix in 0..32 && parts.size == 4 && parts.all { p ->
+                p.isNotEmpty() && p.length <= 3 && p.all(Char::isDigit) && (p.toIntOrNull() in 0..255)
+            }
+        }
+    }
+
+    private fun isBoundedJsonElement(el: JsonElement, depth: Int = 0): Boolean {
+        if (depth > MAX_RAW_NESTED_DEPTH) return false
+        return when (el) {
+            is JsonObject -> el.size <= MAX_RAW_NESTED_ENTRIES && el.values.all { isBoundedJsonElement(it, depth + 1) }
+            is JsonArray -> el.size <= MAX_RAW_NESTED_ENTRIES && el.all { isBoundedJsonElement(it, depth + 1) }
+            is JsonPrimitive -> el.content.length <= 2048
+        }
+    }
+
     fun validateCustomRule(raw: String): String? {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it == '"' || it == '\'' }) return null
+        if (trimmed.isEmpty() || trimmed.length > MAX_RULE_LEN ||
+            trimmed.any { it.isISOControl() || it == '"' || it == '\'' }
+        ) return null
         val parts = trimmed.split(',').map { it.trim() }
         if (parts.size !in 3..4) return null
         val type = parts[0].uppercase(Locale.ROOT)
@@ -193,6 +233,8 @@ object CitrusConfigBuilder {
         val action = parts[2].uppercase(Locale.ROOT)
         if (type !in VALID_RULE_TYPES) return null
         if (value.isEmpty() || value.any { it.isWhitespace() }) return null
+        if (type == "IP-CIDR" && !isValidCidr(value, ipv6 = false)) return null
+        if (type == "IP-CIDR6" && !isValidCidr(value, ipv6 = true)) return null
         if (type == "PROCESS-NAME" && (value.contains("..") || value.contains('/') || value.contains('\\'))) {
             return null
         }
@@ -236,7 +278,7 @@ object CitrusConfigBuilder {
         ipv6: Boolean = false,
         bypassLan: Boolean = true,
         debugLogging: Boolean = false,
-        rejectInsecureTls: Boolean = false,
+        rejectInsecureTls: Boolean = true,
         dnsPreset: String = "yandex_doh",
         customDnsUrl: String = "",
         fakeIpEnabled: Boolean = true,
@@ -307,7 +349,7 @@ object CitrusConfigBuilder {
             if (!ipv6) {
                 add(JsonPrimitive("IP-CIDR6,::/0,REJECT,no-resolve"))
             }
-            customRules.mapNotNull(::validateCustomRule).distinct().forEach { rule ->
+            customRules.take(MAX_CUSTOM_RULES).mapNotNull(::validateCustomRule).distinct().forEach { rule ->
                 add(JsonPrimitive(rule))
             }
             if (adblockEnabled) {
@@ -544,7 +586,7 @@ object CitrusConfigBuilder {
         )
     }
 
-    fun buildSingleProxyYaml(node: ServerNode, rejectInsecureTls: Boolean = false): String {
+    fun buildSingleProxyYaml(node: ServerNode, rejectInsecureTls: Boolean = true): String {
         val obj = nodeToProxyObject(
             node,
             node.name.ifBlank { "${node.server}:${node.port}" },
@@ -556,7 +598,7 @@ object CitrusConfigBuilder {
     fun nodeToProxyObject(
         node: ServerNode,
         uniqueName: String,
-        rejectInsecureTls: Boolean = false,
+        rejectInsecureTls: Boolean = true,
         vkTurnLocalPort: Int? = null,
     ): JsonObject {
         node.rawProxyConfigJson?.let { raw ->
@@ -566,7 +608,16 @@ object CitrusConfigBuilder {
                 for ((k, v) in parsed) {
                     if (k !in ALLOWED_RAW_PROXY_KEYS) continue
                     if (k == "dns" && rawType != "wireguard" && rawType != "wg") continue
-                    if (k == "ports" || k == "mport") {
+                    if (!isBoundedJsonElement(v)) continue
+                    if (k == "server" && node.turn == null) {
+                        val host = (v as? JsonPrimitive)?.content?.trim().orEmpty()
+                        if (!SubscriptionParser.isValidServerHost(host)) continue
+                    }
+                    if (k == "port" && node.turn == null) {
+                        val prt = (v as? JsonPrimitive)?.content?.toIntOrNull()
+                        if (prt == null || prt !in 1..65535) continue
+                    }
+                    if (k == "ports" || k == "mport" || k == "backup-ports") {
                         val s = (v as? JsonPrimitive)?.content ?: continue
                         if (!PORTS_VALUE_REGEX.matches(s)) continue
                     }
@@ -574,12 +625,59 @@ object CitrusConfigBuilder {
                         val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
                         if (n == null || n <= 0) continue
                     }
+                    if (k == "mtu") {
+                        val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
+                        val validRange = if (rawType == "wireguard" || rawType == "wg") 1280..1420 else 576..9000
+                        if (n == null || n !in validRange) continue
+                    }
+                    if (k == "udp-mtu") {
+                        val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
+                        if (n == null || n !in 576..1420) continue
+                    }
+                    if (k == "cwnd") {
+                        val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
+                        if (n == null || n !in 1..65536) continue
+                    }
+                    if (k == "initial-stream-receive-window" || k == "max-stream-receive-window" ||
+                        k == "initial-connection-receive-window" || k == "max-connection-receive-window"
+                    ) {
+                        val n = (v as? JsonPrimitive)?.content?.toLongOrNull()
+                        if (n == null || n <= 0L) continue
+                    }
+                    if (k == "obfs-min-packet-size" || k == "obfs-max-packet-size") {
+                        val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
+                        if (n == null || n !in 1..65535) continue
+                    }
                     map[k] = v
+                }
+                // Always pin server/port to loopback bridge port for vkturn/wbturn nodes (M-10).
+                if (node.turn != null) {
+                    map["server"] = JsonPrimitive("127.0.0.1")
+                    map["port"] = JsonPrimitive((vkTurnLocalPort ?: node.port).coerceIn(1, 65535))
+                    map["mtu"] = JsonPrimitive(node.turn.mtu.coerceIn(1280, 1420))
+                } else {
+                    if (!map.containsKey("server")) {
+                        require(SubscriptionParser.isValidServerHost(node.server)) { "Недопустимый адрес сервера" }
+                        map["server"] = JsonPrimitive(node.server)
+                    }
+                    if (!map.containsKey("port")) {
+                        require(node.port in 1..65535) { "Недопустимый порт сервера" }
+                        map["port"] = JsonPrimitive(node.port)
+                    }
                 }
                 map["name"] = JsonPrimitive(uniqueName)
                 if (!map.containsKey("udp")) map["udp"] = JsonPrimitive(true)
                 if (rejectInsecureTls) {
                     map["skip-cert-verify"] = JsonPrimitive(false)
+                }
+                val isRawAetheria = (map["obfs"] as? JsonPrimitive)?.content?.equals("webrtc", ignoreCase = true) == true
+                if (isRawAetheria) {
+                    if (!map.containsKey("disable-mtu-discovery")) {
+                        map["disable-mtu-discovery"] = JsonPrimitive(true)
+                    }
+                    if (!map.containsKey("udp-mtu")) {
+                        map["udp-mtu"] = JsonPrimitive(1120)
+                    }
                 }
                 return JsonObject(map)
             }
@@ -609,6 +707,10 @@ object CitrusConfigBuilder {
                     obfs.congestionController?.takeIf { it.isNotBlank() }?.let { m["congestion-controller"] = JsonPrimitive(it) }
                     obfs.minPacketSize?.let { m["obfs-min-packet-size"] = JsonPrimitive(it) }
                     obfs.maxPacketSize?.let { m["obfs-max-packet-size"] = JsonPrimitive(it) }
+                    if (obfs.kind.equals("webrtc", ignoreCase = true)) {
+                        m["disable-mtu-discovery"] = JsonPrimitive(true)
+                        m["udp-mtu"] = JsonPrimitive(1120)
+                    }
                 }
                 node.sni?.let { m["sni"] = JsonPrimitive(it) }
                 if (node.alpn.isNotEmpty()) m["alpn"] = JsonArray(node.alpn.map(::JsonPrimitive))

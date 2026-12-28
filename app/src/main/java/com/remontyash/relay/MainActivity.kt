@@ -405,6 +405,7 @@ class MainActivity : ComponentActivity() {
                                                 onSetBypassLan = { viewModel.setBypassLan(it) },
                                                 onSetSendDeviceIdentity = { viewModel.setSendDeviceIdentity(it) },
                                                 onSetRejectInsecureTls = { viewModel.setRejectInsecureTls(it) },
+                                                onSetAllowInsecureHttpSubscriptions = { viewModel.setAllowInsecureHttpSubscriptions(it) },
                                                 onSetAdblockEnabled = { viewModel.setAdblockEnabled(it) },
                                                 onSetDnsPreset = { viewModel.setDnsPreset(it) },
                                                 onSetCustomDnsUrl = { viewModel.setCustomDnsUrl(it) },

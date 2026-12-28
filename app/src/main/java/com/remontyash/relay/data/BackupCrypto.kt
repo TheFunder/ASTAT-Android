@@ -16,7 +16,7 @@ import javax.crypto.spec.SecretKeySpec
  * Wire layout (big-endian):
  * - Bytes 0..8   : ASCII magic `"ASTATBAK1"` (9 bytes)
  * - Byte  9      : format version `0x01` (1 byte)
- * - Bytes 10..13 : PBKDF2-HMAC-SHA256 iterations `u32` (default 210_000)
+ * - Bytes 10..13 : PBKDF2-HMAC-SHA256 iterations `u32` (default 600_000)
  * - Bytes 14..29 : random salt (16 bytes)
  * - Bytes 30..41 : random AES-256-GCM nonce (12 bytes)
  * - Bytes 42..   : AES-256-GCM ciphertext + 16-byte tag (AAD = 42-byte header)
@@ -24,15 +24,15 @@ import javax.crypto.spec.SecretKeySpec
 object BackupCrypto {
     val MAGIC: ByteArray = "ASTATBAK1".toByteArray(StandardCharsets.US_ASCII)
     const val FORMAT_VERSION: Byte = 0x01
-    const val DEFAULT_ITERATIONS: Int = 210_000
+    const val DEFAULT_ITERATIONS: Int = 600_000
     const val MIN_ITERATIONS: Int = 100_000
-    const val MAX_ITERATIONS: Int = 2_000_000
+    const val MAX_ITERATIONS: Int = 1_000_000
     const val SALT_LEN: Int = 16
     const val NONCE_LEN: Int = 12
     const val TAG_BITS: Int = 128
     const val HEADER_LEN: Int = 9 + 1 + 4 + SALT_LEN + NONCE_LEN // 42
     const val MAX_BACKUP_BYTES: Int = 10 * 1024 * 1024
-    const val MIN_PASSPHRASE_LENGTH: Int = 6
+    const val MIN_PASSPHRASE_LENGTH: Int = 10
 
     private val random = SecureRandom()
 

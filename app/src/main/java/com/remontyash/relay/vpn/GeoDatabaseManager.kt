@@ -10,6 +10,8 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -32,11 +34,18 @@ object GeoDatabaseManager {
     private const val MAX_SUM_BYTES = 8 * 1024
     private const val MAX_REDIRECTS = 5
 
+    private const val GEO_REPO_RELEASE_PREFIX =
+        "https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/"
     private val ALLOWED_HOSTS = setOf(
         "github.com",
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com",
     )
+
+    private fun hasPathTraversal(url: String): Boolean {
+        val decoded = runCatching { URLDecoder.decode(url, StandardCharsets.UTF_8.name()) }.getOrDefault(url)
+        return url.contains("..") || decoded.contains("..") || url.contains('\\') || decoded.contains('\\')
+    }
 
     @Volatile
     private var bundledReady = false
@@ -50,20 +59,32 @@ object GeoDatabaseManager {
             .build()
     }
 
-    internal fun isAllowedGeoUrl(url: String): Boolean {
+    internal fun isAllowedGeoUrl(url: String, initialHop: Boolean = true): Boolean {
         val parsed = url.toHttpUrlOrNull() ?: return false
         if (parsed.scheme != "https") return false
-        return parsed.host.lowercase(Locale.ROOT) in ALLOWED_HOSTS && !url.contains("..")
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        if (hasPathTraversal(url)) return false
+        if (initialHop) {
+            return url.startsWith(GEO_REPO_RELEASE_PREFIX)
+        }
+        return parsed.host.lowercase(Locale.ROOT) in ALLOWED_HOSTS
     }
 
-    internal fun parseSha256SumText(raw: String): String? {
-        val token = raw.trim().lineSequence().firstOrNull()
-            ?.trim()
-            ?.split(Regex("\\s+"))
-            ?.firstOrNull()
-            ?.lowercase(Locale.ROOT)
-            ?: return null
-        return if (token.length == 64 && token.all { it in '0'..'9' || it in 'a'..'f' }) token else null
+    internal fun parseSha256SumText(raw: String, expectedFilename: String? = null): String? {
+        val target = expectedFilename?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        for (line in raw.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            val parts = trimmed.split(Regex("\\s+"), limit = 2)
+            val hash = parts.firstOrNull()?.lowercase(Locale.ROOT) ?: continue
+            if (hash.length != 64 || !hash.all { it in '0'..'9' || it in 'a'..'f' }) continue
+            if (target == null) return hash
+            if (parts.size >= 2) {
+                val fname = parts[1].trim().removePrefix("*").substringAfterLast('/').lowercase(Locale.ROOT)
+                if (fname == target) return hash
+            }
+        }
+        return null
     }
 
     fun clashDir(context: Context): File =
@@ -180,9 +201,9 @@ object GeoDatabaseManager {
 
         return runCatching {
             try {
-                // Download and verify both files completely before touching active databases.
-                val ipSum = fetchOptionalChecksum(GEOIP_URL)
-                val siteSum = fetchOptionalChecksum(GEOSITE_URL)
+                // Download and verify both files completely before touching active databases (fail-closed checksum).
+                val ipSum = fetchRequiredChecksum(GEOIP_URL, "geoip.dat")
+                val siteSum = fetchRequiredChecksum(GEOSITE_URL, "geosite.dat")
                 downloadToTemp(GEOIP_URL, geoIpDl, minBytes = 100_000L, expectedSha256 = ipSum, label = "geoip.dat")
                 downloadToTemp(GEOSITE_URL, geoSiteDl, minBytes = 500_000L, expectedSha256 = siteSum, label = "geosite.dat")
 
@@ -222,7 +243,7 @@ object GeoDatabaseManager {
     private fun executeWithAllowedRedirects(initialUrl: String): Response {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
-            if (!isAllowedGeoUrl(currentUrl)) {
+            if (!isAllowedGeoUrl(currentUrl, initialHop = hop == 0)) {
                 error("Недопустимый источник Geo-базы")
             }
             val req = Request.Builder()
@@ -235,7 +256,7 @@ object GeoDatabaseManager {
                 val location = resp.header("Location")
                 val resolved = if (!location.isNullOrBlank()) resp.request.url.resolve(location)?.toString() else null
                 resp.close()
-                if (resolved.isNullOrBlank() || !isAllowedGeoUrl(resolved)) {
+                if (resolved.isNullOrBlank() || !isAllowedGeoUrl(resolved, initialHop = false)) {
                     error("Небезопасное перенаправление Geo-базы")
                 }
                 currentUrl = resolved
@@ -246,7 +267,7 @@ object GeoDatabaseManager {
         error("Слишком много перенаправлений при загрузке Geo-базы")
     }
 
-    private fun fetchOptionalChecksum(baseUrl: String): String? {
+    private fun fetchRequiredChecksum(baseUrl: String, expectedFilename: String): String {
         for (candidate in listOf("$baseUrl.sha256sum", baseUrl.removeSuffix(".dat") + ".sum")) {
             val res = runCatching {
                 executeWithAllowedRedirects(candidate).use { resp ->
@@ -267,20 +288,20 @@ object GeoDatabaseManager {
                             out.write(buf, 0, n)
                         }
                     }
-                    parseSha256SumText(out.toString(Charsets.UTF_8.name()))
-                        ?: error("Некорректный формат контрольной суммы")
+                    parseSha256SumText(out.toString(Charsets.UTF_8.name()), expectedFilename)
+                        ?: error("Контрольная сумма для $expectedFilename не найдена или некорректна")
                 }
             }
             res.getOrElse { throw it }?.let { return it }
         }
-        return null
+        throw SecurityException("Обновление Geo-базы отклонено: отсутствует контрольная сумма SHA-256 для $expectedFilename")
     }
 
     private fun downloadToTemp(
         url: String,
         tmp: File,
         minBytes: Long,
-        expectedSha256: String?,
+        expectedSha256: String,
         label: String,
     ) {
         val md = MessageDigest.getInstance("SHA-256")
@@ -315,24 +336,38 @@ object GeoDatabaseManager {
         if (tmp.length() < minBytes) {
             error("Файл $label повреждён или слишком мал (${tmp.length()} Б)")
         }
-        if (expectedSha256 != null) {
-            val actual = md.digest().joinToString("") { "%02x".format(it) }
-            if (actual != expectedSha256) {
-                error("Контрольная сумма SHA-256 для $label не совпадает")
-            }
+        val actual = md.digest().joinToString("") { "%02x".format(it) }
+        if (actual != expectedSha256) {
+            throw SecurityException("Контрольная сумма SHA-256 для $label не совпадает")
         }
     }
 
     private fun backupIfPresent(src: File, bak: File): Boolean {
         if (!src.isFile) return false
-        src.copyTo(bak, overwrite = true)
+        FileOutputStream(bak).use { out ->
+            src.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+            out.flush()
+            out.fd.sync()
+        }
         return true
     }
 
     private fun replaceFile(tmp: File, dest: File) {
-        if (!tmp.renameTo(dest)) {
-            tmp.copyTo(dest, overwrite = true)
+        if (tmp.renameTo(dest)) return
+        // Fall back strictly via a same-directory staged temp file + fsync + atomic rename.
+        val staged = File(dest.parentFile, "${dest.name}.swap")
+        try {
+            FileOutputStream(staged).use { out ->
+                tmp.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                out.flush()
+                out.fd.sync()
+            }
+            if (!staged.renameTo(dest)) {
+                error("Не удалось атомарно заменить ${dest.name}")
+            }
             tmp.delete()
+        } finally {
+            if (staged.exists()) staged.delete()
         }
     }
 }
