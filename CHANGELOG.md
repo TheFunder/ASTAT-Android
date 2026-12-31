@@ -1,5 +1,13 @@
 # Changelog — ASTAT Android
 
+## [6.2.4] — 2026-12-31
+
+### Безопасность, устранение утечек и гонок
+- **Fail-closed хранилище (`RelayRepository`):** удалён тихий fallback на открытый текст при сбое Android Keystore; добавлена межпроцессная/межэкземплярная блокировка `FILE_LOCK` и уникальные временные файлы (`File.createTempFile`).
+- **Жизненный цикл подписок и VPN (`RelayViewModel`, `RelayVpnService`, `TurnBridgeManager`):** исключено воскрешение удалённых подписок, добавлен счётчик активных обновлений `AtomicInteger`, отмена активных запросов при удалении, сериализация `selectServer`/`startVpnWithNode` через `Mutex` + поколение, защита Always-On от гонки с `ACTION_STOP`, безусловная очистка `libvkturn.so` и таблиц трафика в `onDestroy()`/`teardownCoreLocked()`.
+- **Валидация и SSRF (`TurnBridgeManager`, `CitrusConfigBuilder`, `RelayViewModel`, `UpdateInstallReceiver`):** добавлена DNS SSRF-проверка `brokerUrl`, повторная проверка `node.turn` при импорте бэкапа, общая строгая валидация `rawProxyConfigJson` и `extraParamsJson`, ограничение MTU профиля `THROUGHPUT` до `1500`, строгий `DOMAIN_RULE_REGEX` и точный allowlist системных установщиков обновлений.
+- **Память и конкурентность (`QrCodeDecoder`, `RemontyashApp`, `RelayTileService`, `GeoDatabaseManager`, `AppUpdater`):** двухпроходное потоковое декодирование QR и переиспользование буферов `ThreadLocal`, удаление `System.gc()` из `onTrimMemory()`, чтение `perf_profile` из runtime prefs в QS-плитке, атомарные флаги `AtomicBoolean` в `GeoDatabaseManager` и `AppUpdater`.
+
 ## [3.3.2] — 2026-12-17
 
 ### Деликатная реакция фона при подключении

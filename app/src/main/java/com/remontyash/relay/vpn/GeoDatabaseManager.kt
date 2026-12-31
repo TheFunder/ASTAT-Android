@@ -17,6 +17,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 object GeoDatabaseManager {
     private const val GEOIP_ASSET = "geo/GeoIP.dat"
@@ -49,6 +50,21 @@ object GeoDatabaseManager {
 
     @Volatile
     private var bundledReady = false
+
+    private val downloadInFlight = AtomicBoolean(false)
+
+    internal fun isDownloadInFlight(): Boolean = downloadInFlight.get()
+
+    internal fun <T> runWithDownloadGuard(block: () -> T): Result<T> {
+        if (!downloadInFlight.compareAndSet(false, true)) {
+            return Result.failure(IllegalStateException("Обновление Geo-баз уже выполняется"))
+        }
+        return try {
+            runCatching(block)
+        } finally {
+            downloadInFlight.set(false)
+        }
+    }
 
     private val client by lazy {
         OkHttpClient.Builder()
@@ -199,7 +215,7 @@ object GeoDatabaseManager {
         val geoIpBak = File(dir, "geoip.dat.bak")
         val geoSiteBak = File(dir, "geosite.dat.bak")
 
-        return runCatching {
+        return runWithDownloadGuard {
             try {
                 // Download and verify both files completely before touching active databases (fail-closed checksum).
                 val ipSum = fetchRequiredChecksum(GEOIP_URL, "geoip.dat")

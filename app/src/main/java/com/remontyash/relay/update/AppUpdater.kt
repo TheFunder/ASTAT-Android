@@ -28,6 +28,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 data class UpdateInfo(
@@ -123,8 +124,19 @@ object AppUpdater {
     private val _lastStatus = MutableStateFlow("Проверка при запуске включена")
     val lastStatus: StateFlow<String> = _lastStatus
 
-    @Volatile
-    private var busy = false
+    private val busy = AtomicBoolean(false)
+
+    internal fun isBusy(): Boolean = busy.get()
+
+    internal fun tryRunWithBusyGuard(block: () -> Unit): Boolean {
+        if (!busy.compareAndSet(false, true)) return false
+        try {
+            block()
+        } finally {
+            busy.set(false)
+        }
+        return true
+    }
 
     @Volatile
     private var lastUpdateInfo: UpdateInfo? = null
@@ -333,7 +345,7 @@ object AppUpdater {
     }
 
     fun checkManually(context: Context) {
-        if (busy) {
+        if (busy.get()) {
             _lastStatus.value = "Проверка или загрузка уже выполняется..."
             return
         }
@@ -341,66 +353,79 @@ object AppUpdater {
     }
 
     private fun checkInternal(context: Context, showUpToDate: Boolean) {
-        if (busy) return
-        busy = true
+        if (!busy.compareAndSet(false, true)) {
+            if (showUpToDate) {
+                _lastStatus.value = "Проверка или загрузка уже выполняется..."
+            }
+            return
+        }
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        scope.launch {
-            try {
-                _state.value = UpdateState.Checking
-                _lastStatus.value = "Проверка обновлений..."
-                pruneOldApks(File(app.cacheDir, "updates"), keepFile = null)
-                val lastCounter = prefs.getLong(KEY_MANIFEST_COUNTER, 0L)
-                val lastVersion = prefs.getString(KEY_MANIFEST_VERSION, null)
-                val info = fetchLatest(lastCounter, lastVersion)
-                prefs.edit().putLong(KEY_LAST_CHECK_MS, System.currentTimeMillis()).apply()
-                if (info == null) {
-                    _lastStatus.value = if (showUpToDate) "Не удалось проверить обновления" else "Проверка при запуске включена"
-                    _state.value = UpdateState.Idle
-                    return@launch
-                }
-                if (!isNewerVersion(info.version, BuildConfig.VERSION_NAME)) {
-                    _lastStatus.value = "Установлена актуальная версия"
-                    _state.value = UpdateState.Idle
-                    return@launch
-                }
-                if (info.sha256 == null) {
-                    val msg = "Обновление v${info.version} отклонено: отсутствует контрольная сумма SHA-256"
+        try {
+            scope.launch {
+                try {
+                    _state.value = UpdateState.Checking
+                    _lastStatus.value = "Проверка обновлений..."
+                    pruneOldApks(File(app.cacheDir, "updates"), keepFile = null)
+                    val lastCounter = prefs.getLong(KEY_MANIFEST_COUNTER, 0L)
+                    val lastVersion = prefs.getString(KEY_MANIFEST_VERSION, null)
+                    val info = fetchLatest(lastCounter, lastVersion)
+                    prefs.edit().putLong(KEY_LAST_CHECK_MS, System.currentTimeMillis()).apply()
+                    if (info == null) {
+                        _lastStatus.value = if (showUpToDate) "Не удалось проверить обновления" else "Проверка при запуске включена"
+                        _state.value = UpdateState.Idle
+                        return@launch
+                    }
+                    if (!isNewerVersion(info.version, BuildConfig.VERSION_NAME)) {
+                        _lastStatus.value = "Установлена актуальная версия"
+                        _state.value = UpdateState.Idle
+                        return@launch
+                    }
+                    if (info.sha256 == null) {
+                        val msg = "Обновление v${info.version} отклонено: отсутствует контрольная сумма SHA-256"
+                        _lastStatus.value = msg
+                        _state.value = if (showUpToDate) UpdateState.Failed(msg, info) else UpdateState.Idle
+                        return@launch
+                    }
+                    _lastStatus.value = "Найдена версия v${info.version}"
+                    downloadAndInstall(app, info, prefs)
+                } catch (e: SecurityException) {
+                    val msg = e.message ?: "Ошибка проверки подписи обновления"
                     _lastStatus.value = msg
-                    _state.value = if (showUpToDate) UpdateState.Failed(msg, info) else UpdateState.Idle
-                    return@launch
+                    _state.value = if (showUpToDate) UpdateState.Failed(msg, null) else UpdateState.Idle
+                } catch (_: Exception) {
+                    _lastStatus.value = if (showUpToDate) "Ошибка при проверке обновлений" else "Проверка при запуске включена"
+                    _state.value = UpdateState.Idle
+                } finally {
+                    busy.set(false)
                 }
-                _lastStatus.value = "Найдена версия v${info.version}"
-                downloadAndInstall(app, info, prefs)
-            } catch (e: SecurityException) {
-                val msg = e.message ?: "Ошибка проверки подписи обновления"
-                _lastStatus.value = msg
-                _state.value = if (showUpToDate) UpdateState.Failed(msg, null) else UpdateState.Idle
-            } catch (_: Exception) {
-                _lastStatus.value = if (showUpToDate) "Ошибка при проверке обновлений" else "Проверка при запуске включена"
-                _state.value = UpdateState.Idle
-            } finally {
-                busy = false
             }
+        } catch (t: Throwable) {
+            busy.set(false)
+            throw t
         }
     }
 
     fun retry(context: Context) {
         val info = (state.value as? UpdateState.Failed)?.info ?: lastUpdateInfo
-        if (busy) return
         if (info == null) {
             checkManually(context)
             return
         }
-        busy = true
+        if (!busy.compareAndSet(false, true)) return
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        scope.launch {
-            try {
-                downloadAndInstall(app, info, prefs)
-            } finally {
-                busy = false
+        try {
+            scope.launch {
+                try {
+                    downloadAndInstall(app, info, prefs)
+                } finally {
+                    busy.set(false)
+                }
             }
+        } catch (t: Throwable) {
+            busy.set(false)
+            throw t
         }
     }
 

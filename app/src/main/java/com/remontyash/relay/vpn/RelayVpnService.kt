@@ -132,6 +132,7 @@ class RelayVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null || intent.action == SERVICE_INTERFACE) {
+            val startReqGen = sessionGeneration.incrementAndGet()
             if (!startForegroundSafe(
                     buildNotification(
                         title = "Подключение к серверу...",
@@ -143,14 +144,18 @@ class RelayVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             serviceScope.launch(Dispatchers.IO) {
+                if (sessionGeneration.get() != startReqGen) return@launch
                 val repo = RelayRepository(this@RelayVpnService)
                 val stored = repo.loadState()
+                if (sessionGeneration.get() != startReqGen) return@launch
                 val selected = stored.nodes.firstOrNull { it.id == stored.settings.selectedServerId }
                     ?: stored.nodes.firstOrNull()
                 if (selected == null) {
-                    appendLog("WARN", "Always-On ASTAT: нет доступных серверов в профиле")
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf(startId)
+                    if (sessionGeneration.get() == startReqGen) {
+                        appendLog("WARN", "Always-On ASTAT: нет доступных серверов в профиле")
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf(startId)
+                    }
                     return@launch
                 }
                 val built = try {
@@ -173,15 +178,19 @@ class RelayVpnService : VpnService() {
                         hasLocalRuMrs = hasLocalRuMrsFiles(this@RelayVpnService),
                     )
                 } catch (e: Exception) {
-                    appendLog("ERROR", "Always-On ASTAT: ошибка профиля — ${e.message}")
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf(startId)
+                    if (sessionGeneration.get() == startReqGen) {
+                        appendLog("ERROR", "Always-On ASTAT: ошибка профиля — ${e.message}")
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf(startId)
+                    }
                     return@launch
                 }
+                if (sessionGeneration.get() != startReqGen) return@launch
                 val proxyToNode = built.nodeIdToProxyName.entries.associate { (id, name) -> name to id }
                 updateProxyNodeMap(proxyToNode)
                 val profileDir = repo.writeActiveProfileConfig(built.yaml, built.selectedProxyName, proxyToNode)
                 repo.syncRuntimePrefs(stored.settings)
+                if (sessionGeneration.get() != startReqGen) return@launch
                 // Build LaunchConfig from the exact same stored.settings snapshot used for built.yaml (prevents desync).
                 val cfg = LaunchConfig(
                     profileDir = profileDir,
@@ -197,7 +206,7 @@ class RelayVpnService : VpnService() {
                     ),
                     perfProfile = stored.settings.perfProfile,
                 )
-                launchTunnel(cfg)
+                launchTunnel(cfg, expectedGen = startReqGen)
             }
             return START_STICKY
         }
@@ -224,9 +233,22 @@ class RelayVpnService : VpnService() {
             }
             ACTION_SWITCH_PROXY -> {
                 val proxyName = intent.getStringExtra(EXTRA_PROXY_NAME).orEmpty()
-                if (proxyName.isNotBlank()) {
-                    val switchGen = sessionGeneration.get()
-                    serviceScope.launch {
+                if (proxyName.isBlank()) {
+                    if (!tunActive.get() && _runtimeState.value.connectionState == ConnectionState.Disconnected) {
+                        stopSelf(startId)
+                    }
+                    return START_NOT_STICKY
+                }
+                val switchGen = sessionGeneration.get()
+                serviceScope.launch {
+                    runtimeMutex.withLock {
+                        if (sessionGeneration.get() != switchGen) return@withLock
+                        if (!tunActive.get()) {
+                            if (_runtimeState.value.connectionState == ConnectionState.Disconnected) {
+                                stopSelf(startId)
+                            }
+                            return@withLock
+                        }
                         val switched = synchronized(coreLock) {
                             if (sessionGeneration.get() == switchGen &&
                                 tunActive.get() &&
@@ -269,6 +291,8 @@ class RelayVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        turnNetDebounceJob?.cancel()
+        turnNetDebounceJob = null
         logJob?.cancel()
         telemetryJob?.cancel()
         failoverJob?.cancel()
@@ -279,6 +303,10 @@ class RelayVpnService : VpnService() {
                 runCatching { teardownCoreLocked() }
             } else {
                 unregisterNetworkMonitor()
+                runCatching { TurnBridgeManager.stop() }
+                seenConnTraffic.clear()
+                appTotals.clear()
+                packageLabels.clear()
             }
         }
         _runtimeState.value = RelayRuntimeState(
@@ -344,8 +372,13 @@ class RelayVpnService : VpnService() {
         )
     }
 
-    private fun launchTunnel(cfg: LaunchConfig) {
-        val startGen = sessionGeneration.incrementAndGet()
+    private fun launchTunnel(cfg: LaunchConfig, expectedGen: Long? = null) {
+        val startGen = if (expectedGen != null) {
+            if (sessionGeneration.get() != expectedGen) return
+            expectedGen
+        } else {
+            sessionGeneration.incrementAndGet()
+        }
         telemetryJob?.cancel()
         failoverJob?.cancel()
         uidPublishJob?.cancel()
@@ -405,6 +438,12 @@ class RelayVpnService : VpnService() {
                             brokerUrl = turnParams.brokerUrl,
                             brokerKey = turnParams.brokerKey,
                         )
+                        if (sessionGeneration.get() != startGen) {
+                            withContext(NonCancellable) {
+                                runCatching { TurnBridgeManager.stop() }
+                            }
+                            return@withLock
+                        }
                         val rebuilt = CitrusConfigBuilder.buildConfig(
                             selected = selectedNode,
                             allNodes = storedState.nodes,
@@ -921,6 +960,9 @@ class RelayVpnService : VpnService() {
         runCatching { CitrusEngine.stopHttp() }
         runCatching { CitrusEngine.reset() }
         closePendingTunFdIfUnowned()
+        seenConnTraffic.clear()
+        appTotals.clear()
+        packageLabels.clear()
     }
 
     private fun closePendingTunFdIfUnowned() {

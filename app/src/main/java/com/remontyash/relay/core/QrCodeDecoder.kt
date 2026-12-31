@@ -29,6 +29,8 @@ object QrCodeDecoder {
     private const val MAX_BITMAP_EDGE = 1280
     private const val MAX_IMAGE_DIM = 16_384
     private const val MAX_IMAGE_BYTES = 20 * 1024 * 1024
+    private const val MAX_CACHED_BUFFER_BYTES = 4 * 1024 * 1024
+    private const val MAX_LUMINANCE_BYTES = 16 * 1024 * 1024
     private const val MAX_QR_TEXT_BYTES = 256 * 1024
     private val PROXIES_KEY_REGEX = Regex("""(?im)^\s*proxies\s*:""")
     private val supportedSchemes = listOf(
@@ -46,6 +48,24 @@ object QrCodeDecoder {
     private val threadLocalReader = ThreadLocal.withInitial {
         MultiFormatReader().apply { setHints(readerHints) }
     }
+
+    private val threadLocalLuminanceBuffer = ThreadLocal<ByteArray?>()
+    private val threadLocalRawPlaneBuffer = ThreadLocal<ByteArray?>()
+
+    internal fun obtainReusableBuffer(holder: ThreadLocal<ByteArray?>, minSize: Int): ByteArray {
+        val existing = holder.get()
+        if (existing != null && existing.size >= minSize) {
+            return existing
+        }
+        val allocated = ByteArray(minSize)
+        if (minSize <= MAX_CACHED_BUFFER_BYTES) {
+            holder.set(allocated)
+        }
+        return allocated
+    }
+
+    internal fun obtainLuminanceBuffer(minSize: Int): ByteArray =
+        obtainReusableBuffer(threadLocalLuminanceBuffer, minSize)
 
     fun classifyPayload(raw: String): QrPayloadResult {
         if (raw.length > MAX_QR_TEXT_BYTES) {
@@ -87,32 +107,42 @@ object QrCodeDecoder {
         val width = image.width
         val height = image.height
         if (width <= 0 || height <= 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) return null
-        val data = ByteArray(buffer.remaining())
-        buffer.get(data)
+        val tightSizeLong = width.toLong() * height.toLong()
+        if (tightSizeLong <= 0L || tightSizeLong > MAX_LUMINANCE_BYTES.toLong()) return null
+        val tightSize = tightSizeLong.toInt()
+        val remaining = buffer.remaining()
+        if (remaining <= 0 || remaining > MAX_IMAGE_BYTES) return null
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
 
-        // Handle row padding (rowStride > width) and vendor devices with pixelStride != 1.
+        // Handle row padding (rowStride > width) and vendor devices with pixelStride != 1 using reusable buffers.
         val luminance = if (pixelStride == 1 && rowStride == width) {
-            data
+            if (remaining < tightSize) return null
+            val reuse = obtainLuminanceBuffer(tightSize)
+            buffer.get(reuse, 0, tightSize)
+            reuse
         } else if (pixelStride == 1) {
-            val tight = ByteArray(width * height)
+            val data = obtainReusableBuffer(threadLocalRawPlaneBuffer, remaining)
+            buffer.get(data, 0, remaining)
+            val tight = obtainLuminanceBuffer(tightSize)
             var dstOff = 0
             for (y in 0 until height) {
                 val srcOff = y * rowStride
-                val copyLen = minOf(width, data.size - srcOff)
+                val copyLen = minOf(width, remaining - srcOff)
                 if (copyLen <= 0) break
                 System.arraycopy(data, srcOff, tight, dstOff, copyLen)
                 dstOff += width
             }
             tight
         } else if (pixelStride > 1) {
-            val tight = ByteArray(width * height)
+            val data = obtainReusableBuffer(threadLocalRawPlaneBuffer, remaining)
+            buffer.get(data, 0, remaining)
+            val tight = obtainLuminanceBuffer(tightSize)
             for (y in 0 until height) {
                 val rowStart = y * rowStride
                 for (x in 0 until width) {
                     val idx = rowStart + x * pixelStride
-                    if (idx >= data.size) break
+                    if (idx >= remaining) break
                     tight[y * width + x] = data[idx]
                 }
             }
@@ -134,27 +164,51 @@ object QrCodeDecoder {
         return decodeSource(source)
     }
 
-    private fun readUriBytesBounded(context: Context, uri: Uri): ByteArray? {
-        if (uri.scheme != "content") return null
-        return context.contentResolver.openInputStream(uri)?.use { input ->
-            val out = java.io.ByteArrayOutputStream()
-            val buf = ByteArray(32 * 1024)
-            var total = 0
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                total += n
-                if (total > MAX_IMAGE_BYTES) return@use null
-                out.write(buf, 0, n)
+    private class BoundedInputStream(
+        private val delegate: java.io.InputStream,
+        private val maxBytes: Long,
+    ) : java.io.InputStream() {
+        var exceeded: Boolean = false
+            private set
+        private var readSoFar: Long = 0L
+
+        override fun read(): Int {
+            if (readSoFar >= maxBytes) {
+                exceeded = true
+                return -1
             }
-            out.toByteArray()
+            val b = delegate.read()
+            if (b >= 0) readSoFar++
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len <= 0) return 0
+            val remaining = maxBytes - readSoFar
+            if (remaining <= 0L) {
+                exceeded = true
+                return -1
+            }
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val n = delegate.read(b, off, toRead)
+            if (n > 0) readSoFar += n
+            return n
+        }
+
+        override fun close() {
+            delegate.close()
         }
     }
 
     fun decodeUri(context: Context, uri: Uri): String? {
-        val rawBytes = readUriBytesBounded(context, uri) ?: return null
+        if (uri.scheme != "content") return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val pass1Ok = context.contentResolver.openInputStream(uri)?.use { input ->
+            val bounded = BoundedInputStream(input, MAX_IMAGE_BYTES.toLong())
+            BitmapFactory.decodeStream(bounded, null, bounds)
+            !bounded.exceeded
+        } ?: false
+        if (!pass1Ok) return null
         if (bounds.outWidth !in 1..MAX_IMAGE_DIM || bounds.outHeight !in 1..MAX_IMAGE_DIM) {
             return null
         }
@@ -162,7 +216,22 @@ object QrCodeDecoder {
         var sample = 1
         while (maxSide / sample > MAX_BITMAP_EDGE) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return null
+        var exceeded = false
+        val bitmap = context.contentResolver.openInputStream(uri)?.use { input ->
+            val bounded = BoundedInputStream(input, MAX_IMAGE_BYTES.toLong())
+            val decoded = BitmapFactory.decodeStream(bounded, null, opts)
+            if (bounded.exceeded) {
+                exceeded = true
+                decoded?.recycle()
+                null
+            } else {
+                decoded
+            }
+        } ?: return null
+        if (exceeded) {
+            bitmap.recycle()
+            return null
+        }
         return try {
             decodeBitmap(bitmap)
         } finally {

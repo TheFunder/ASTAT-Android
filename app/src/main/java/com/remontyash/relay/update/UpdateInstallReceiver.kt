@@ -52,18 +52,30 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         if (scheme != null && scheme != "package") return false
         val resolved = context.packageManager.resolveActivity(confirm, 0) ?: return false
         val info = resolved.activityInfo ?: return false
-        if (info.packageName == context.packageName) return false
-        if ((info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0) return false
-        val pkg = info.packageName.lowercase()
-        return pkg in ALLOWED_INSTALLER_PACKAGES || pkg.contains("packageinstaller")
+        val isSystem = (info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        return isAllowedInstallerPackage(info.packageName, isSystem, context.packageName)
     }
 
     companion object {
-        private val ALLOWED_INSTALLER_PACKAGES = setOf(
+        internal val ALLOWED_INSTALLER_PACKAGES = setOf(
             "com.android.packageinstaller",
             "com.google.android.packageinstaller",
             "com.miui.packageinstaller",
             "com.samsung.android.packageinstaller",
+            "com.huawei.appmarket",
+            "com.coloros.installer",
+            "com.oplus.installer",
+            "com.vivo.appstore",
         )
+
+        internal fun isAllowedInstallerPackage(
+            packageName: String,
+            isSystemApp: Boolean,
+            selfPackageName: String,
+        ): Boolean {
+            if (!isSystemApp) return false
+            if (packageName.isBlank() || packageName == selfPackageName) return false
+            return packageName.lowercase() in ALLOWED_INSTALLER_PACKAGES
+        }
     }
 }

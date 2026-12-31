@@ -53,6 +53,9 @@ object CitrusConfigBuilder {
     )
     private val VALID_RULE_ACTIONS = setOf("DIRECT", "PROXY", "REJECT")
     private val PORTS_VALUE_REGEX = Regex("""^[0-9,\-\s]+$""")
+    private val DOMAIN_RULE_REGEX = Regex(
+        """^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"""
+    )
 
     private val ALLOWED_RAW_PROXY_KEYS = setOf(
         "type",
@@ -233,6 +236,9 @@ object CitrusConfigBuilder {
         val action = parts[2].uppercase(Locale.ROOT)
         if (type !in VALID_RULE_TYPES) return null
         if (value.isEmpty() || value.any { it.isWhitespace() }) return null
+        if ((type == "DOMAIN" || type == "DOMAIN-SUFFIX") && !DOMAIN_RULE_REGEX.matches(value)) {
+            return null
+        }
         if (type == "IP-CIDR" && !isValidCidr(value, ipv6 = false)) return null
         if (type == "IP-CIDR6" && !isValidCidr(value, ipv6 = true)) return null
         if (type == "PROCESS-NAME" && (value.contains("..") || value.contains('/') || value.contains('\\'))) {
@@ -263,7 +269,7 @@ object CitrusConfigBuilder {
             tcpConcurrent = true,
         )
         PerfProfile.THROUGHPUT -> TunProfileParams(
-            mtu = 9000,
+            mtu = 1500,
             gso = true,
             gsoMaxSize = 65536,
             keepAliveInterval = 60,
@@ -595,6 +601,59 @@ object CitrusConfigBuilder {
         return json.encodeToString(JsonObject.serializer(), obj)
     }
 
+    private fun isAllowedProxyEntry(
+        k: String,
+        v: JsonElement,
+        proxyType: String?,
+        isTurnNode: Boolean,
+        rejectInsecureTls: Boolean,
+    ): Boolean {
+        if (k !in ALLOWED_RAW_PROXY_KEYS) return false
+        if (k == "dns" && proxyType != "wireguard" && proxyType != "wg") return false
+        if (k == "skip-cert-verify" && rejectInsecureTls) return false
+        if (!isBoundedJsonElement(v)) return false
+        if (k == "server" && !isTurnNode) {
+            val host = (v as? JsonPrimitive)?.content?.trim().orEmpty()
+            if (!SubscriptionParser.isValidServerHost(host)) return false
+        }
+        if (k == "port" && !isTurnNode) {
+            val prt = (v as? JsonPrimitive)?.content?.toIntOrNull()
+            if (prt == null || prt !in 1..65535) return false
+        }
+        if (k == "ports" || k == "mport" || k == "backup-ports") {
+            val s = (v as? JsonPrimitive)?.content ?: return false
+            if (!PORTS_VALUE_REGEX.matches(s)) return false
+        }
+        if (k == "hop-interval") {
+            val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
+            if (n == null || n <= 0) return false
+        }
+        if (k == "mtu") {
+            val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
+            val validRange = if (proxyType == "wireguard" || proxyType == "wg") 1280..1420 else 576..1500
+            if (n == null || n !in validRange) return false
+        }
+        if (k == "udp-mtu") {
+            val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
+            if (n == null || n !in 576..1420) return false
+        }
+        if (k == "cwnd") {
+            val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
+            if (n == null || n !in 1..65536) return false
+        }
+        if (k == "initial-stream-receive-window" || k == "max-stream-receive-window" ||
+            k == "initial-connection-receive-window" || k == "max-connection-receive-window"
+        ) {
+            val n = (v as? JsonPrimitive)?.content?.toLongOrNull()
+            if (n == null || n <= 0L) return false
+        }
+        if (k == "obfs-min-packet-size" || k == "obfs-max-packet-size") {
+            val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
+            if (n == null || n !in 1..65535) return false
+        }
+        return true
+    }
+
     fun nodeToProxyObject(
         node: ServerNode,
         uniqueName: String,
@@ -606,47 +665,8 @@ object CitrusConfigBuilder {
                 val rawType = (parsed["type"] as? JsonPrimitive)?.content?.lowercase(Locale.ROOT)
                 val map = linkedMapOf<String, JsonElement>()
                 for ((k, v) in parsed) {
-                    if (k !in ALLOWED_RAW_PROXY_KEYS) continue
-                    if (k == "dns" && rawType != "wireguard" && rawType != "wg") continue
-                    if (!isBoundedJsonElement(v)) continue
-                    if (k == "server" && node.turn == null) {
-                        val host = (v as? JsonPrimitive)?.content?.trim().orEmpty()
-                        if (!SubscriptionParser.isValidServerHost(host)) continue
-                    }
-                    if (k == "port" && node.turn == null) {
-                        val prt = (v as? JsonPrimitive)?.content?.toIntOrNull()
-                        if (prt == null || prt !in 1..65535) continue
-                    }
-                    if (k == "ports" || k == "mport" || k == "backup-ports") {
-                        val s = (v as? JsonPrimitive)?.content ?: continue
-                        if (!PORTS_VALUE_REGEX.matches(s)) continue
-                    }
-                    if (k == "hop-interval") {
-                        val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
-                        if (n == null || n <= 0) continue
-                    }
-                    if (k == "mtu") {
-                        val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
-                        val validRange = if (rawType == "wireguard" || rawType == "wg") 1280..1420 else 576..9000
-                        if (n == null || n !in validRange) continue
-                    }
-                    if (k == "udp-mtu") {
-                        val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
-                        if (n == null || n !in 576..1420) continue
-                    }
-                    if (k == "cwnd") {
-                        val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
-                        if (n == null || n !in 1..65536) continue
-                    }
-                    if (k == "initial-stream-receive-window" || k == "max-stream-receive-window" ||
-                        k == "initial-connection-receive-window" || k == "max-connection-receive-window"
-                    ) {
-                        val n = (v as? JsonPrimitive)?.content?.toLongOrNull()
-                        if (n == null || n <= 0L) continue
-                    }
-                    if (k == "obfs-min-packet-size" || k == "obfs-max-packet-size") {
-                        val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
-                        if (n == null || n !in 1..65535) continue
+                    if (!isAllowedProxyEntry(k, v, rawType, isTurnNode = node.turn != null, rejectInsecureTls = rejectInsecureTls)) {
+                        continue
                     }
                     map[k] = v
                 }
@@ -832,19 +852,18 @@ object CitrusConfigBuilder {
             }
         }
 
+        val effectiveType = (m["type"] as? JsonPrimitive)?.content?.lowercase(Locale.ROOT)
         node.extraParamsJson?.let { raw ->
             runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()?.forEach { (k, v) ->
-                if (k in ALLOWED_RAW_PROXY_KEYS && !m.containsKey(k)) {
-                    if (k == "dns" && node.protocol != Protocol.WIREGUARD) return@forEach
-                    if (k == "skip-cert-verify" && rejectInsecureTls) return@forEach
-                    if (k == "ports" || k == "mport") {
-                        val s = (v as? JsonPrimitive)?.content ?: return@forEach
-                        if (!PORTS_VALUE_REGEX.matches(s)) return@forEach
-                    }
-                    if (k == "hop-interval") {
-                        val n = (v as? JsonPrimitive)?.content?.toIntOrNull()
-                        if (n == null || n <= 0) return@forEach
-                    }
+                if (!m.containsKey(k) &&
+                    isAllowedProxyEntry(
+                        k = k,
+                        v = v,
+                        proxyType = effectiveType,
+                        isTurnNode = node.turn != null,
+                        rejectInsecureTls = rejectInsecureTls,
+                    )
+                ) {
                     m[k] = v
                 }
             }

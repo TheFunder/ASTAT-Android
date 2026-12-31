@@ -2,16 +2,25 @@ package com.remontyash.relay.vpn
 
 import android.net.Network
 import androidx.annotation.Keep
+import com.remontyash.relay.BuildConfig
+import com.remontyash.relay.core.SubscriptionParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicLong
 
 @Keep
 interface TurnSocketProtector {
@@ -74,6 +83,9 @@ data class TurnBridgeStatus(
  */
 object TurnBridgeManager {
     private val json = Json { ignoreUnknownKeys = true }
+    private val lifecycleMutex = Mutex()
+    private val nativeLock = Any()
+    private val startGeneration = AtomicLong(0L)
 
     @Volatile
     private var activePort: Int = 0
@@ -82,6 +94,32 @@ object TurnBridgeManager {
     private var activeNetwork: Network? = null
 
     fun currentLocalPort(): Int = activePort
+
+    internal fun validateBrokerUrlWithDns(
+        brokerUrl: String,
+        allowDebugLoopback: Boolean = BuildConfig.DEBUG,
+        dnsLookup: (String) -> List<InetAddress> = { SubscriptionParser.ssrfSafeDns.lookup(it) },
+    ) {
+        val trimmed = brokerUrl.trim()
+        if (trimmed.isEmpty()) return
+        if (!SubscriptionParser.isValidBrokerUrl(trimmed, allowDebugLoopback = allowDebugLoopback)) {
+            throw SecurityException("Недопустимый адрес TURN-брокера")
+        }
+        val parsed = trimmed.toHttpUrlOrNull()
+            ?: throw SecurityException("Некорректный адрес TURN-брокера")
+        if (parsed.scheme.equals("https", ignoreCase = true)) {
+            val resolved = try {
+                dnsLookup(parsed.host)
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Exception) {
+                throw SecurityException("Проверка DNS TURN-брокера отклонена: ${e.message ?: e.javaClass.simpleName}", e)
+            }
+            if (resolved.isEmpty() || resolved.any(SubscriptionParser::isBlockedInetAddress)) {
+                throw SecurityException("Адрес TURN-брокера указывает на запрещённый IP-диапазон")
+            }
+        }
+    }
 
     fun allocateFreeLocalUdpPort(): Int {
         return DatagramSocket(0, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
@@ -111,71 +149,119 @@ object TurnBridgeManager {
         brokerKey: String = "",
         readyTimeoutMs: Long = 30_000L,
     ): Int = withContext(Dispatchers.IO) {
-        stop()
-        TurnNativeBridge.ensureLoaded()
-        activeNetwork = network
+        require(listenPort in 1..65535) { "Invalid TURN bridge port" }
+        require(peer.isNotBlank() && !peer.any { it.isWhitespace() || it.isISOControl() }) { "Invalid TURN peer" }
+        validateBrokerUrlWithDns(brokerUrl)
 
-        val protector = object : TurnSocketProtector {
-            override fun protect(fd: Int) {
-                if (fd < 0) return
-                runCatching { protectFn(fd) }
-                // Bind socket to active physical network when available (best-effort)
-                val net = activeNetwork
-                if (net != null) {
-                    runCatching {
-                        val pfd = android.os.ParcelFileDescriptor.fromFd(fd)
-                        try {
-                            net.bindSocket(pfd.fileDescriptor)
-                        } finally {
-                            // Do NOT close the underlying fd owned by Go!
-                            pfd.detachFd()
+        lifecycleMutex.withLock {
+            val myGen = startGeneration.incrementAndGet()
+            var nativeStarted = false
+            try {
+                synchronized(nativeLock) {
+                    stopNativeLocked()
+                }
+                if (startGeneration.get() != myGen) {
+                    throw CancellationException("TURN bridge start cancelled")
+                }
+
+                TurnNativeBridge.ensureLoaded()
+                activeNetwork = network
+
+                val protector = object : TurnSocketProtector {
+                    override fun protect(fd: Int) {
+                        if (fd < 0) return
+                        runCatching { protectFn(fd) }
+                        // Bind socket to active physical network when available (best-effort)
+                        val net = activeNetwork
+                        if (net != null) {
+                            runCatching {
+                                val pfd = android.os.ParcelFileDescriptor.fromFd(fd)
+                                try {
+                                    net.bindSocket(pfd.fileDescriptor)
+                                } finally {
+                                    // Do NOT close the underlying fd owned by Go!
+                                    pfd.detachFd()
+                                }
+                            }
                         }
                     }
                 }
+
+                val listenAddr = "127.0.0.1:$listenPort"
+                val configPayload = buildJsonObject {
+                    put("source", JsonPrimitive(source.lowercase()))
+                    put("vkLink", JsonPrimitive(vkLink))
+                    put("brokerUrl", JsonPrimitive(brokerUrl))
+                    put("brokerKey", JsonPrimitive(brokerKey))
+                    put("peer", JsonPrimitive(peer))
+                    put("listen", JsonPrimitive(listenAddr))
+                    put("streams", JsonPrimitive(streams.coerceIn(1, 8)))
+                    put("udp", JsonPrimitive(useUdp))
+                    put("watchdogSec", JsonPrimitive(watchdogSec.coerceAtLeast(5)))
+                    put("dns", JsonArray(dnsServers.map(::JsonPrimitive)))
+                }.toString()
+
+                val res = synchronized(nativeLock) {
+                    if (startGeneration.get() != myGen) {
+                        throw CancellationException("TURN bridge start cancelled")
+                    }
+                    nativeStarted = true
+                    TurnNativeBridge.nativeStartJson(
+                        configJson = configPayload,
+                        protector = protector,
+                    )
+                }
+                if (!res.startsWith("OK:")) {
+                    synchronized(nativeLock) {
+                        if (startGeneration.get() == myGen) stopNativeLocked()
+                    }
+                    nativeStarted = false
+                    throw IllegalStateException("VK/WB TURN мост: ${res.removePrefix("ERR:")}")
+                }
+                synchronized(nativeLock) {
+                    if (startGeneration.get() != myGen) {
+                        throw CancellationException("TURN bridge start cancelled")
+                    }
+                    activePort = listenPort
+                }
+
+                val ready = withTimeoutOrNull(readyTimeoutMs) {
+                    while (true) {
+                        if (startGeneration.get() != myGen) {
+                            throw CancellationException("TURN bridge start cancelled")
+                        }
+                        val st = status()
+                        if (st.activeStreams > 0) return@withTimeoutOrNull true
+                        delay(250L)
+                    }
+                    @Suppress("UNREACHABLE_CODE")
+                    false
+                } ?: false
+
+                if (!ready) {
+                    val err = status().lastError.ifBlank { "таймаут установления DTLS/TURN потока" }
+                    synchronized(nativeLock) {
+                        if (startGeneration.get() == myGen) stopNativeLocked()
+                    }
+                    nativeStarted = false
+                    throw IllegalStateException("VK/WB TURN: $err")
+                }
+                if (startGeneration.get() != myGen) {
+                    throw CancellationException("TURN bridge start cancelled")
+                }
+                nativeStarted = false
+                listenPort
+            } catch (t: Throwable) {
+                if (nativeStarted) {
+                    withContext(NonCancellable) {
+                        synchronized(nativeLock) {
+                            if (startGeneration.get() == myGen) stopNativeLocked()
+                        }
+                    }
+                }
+                throw t
             }
         }
-
-        require(listenPort in 1..65535) { "Invalid TURN bridge port" }
-        require(peer.isNotBlank() && !peer.any { it.isWhitespace() || it.isISOControl() }) { "Invalid TURN peer" }
-        val listenAddr = "127.0.0.1:$listenPort"
-        val configPayload = buildJsonObject {
-            put("source", JsonPrimitive(source.lowercase()))
-            put("vkLink", JsonPrimitive(vkLink))
-            put("brokerUrl", JsonPrimitive(brokerUrl))
-            put("brokerKey", JsonPrimitive(brokerKey))
-            put("peer", JsonPrimitive(peer))
-            put("listen", JsonPrimitive(listenAddr))
-            put("streams", JsonPrimitive(streams.coerceIn(1, 8)))
-            put("udp", JsonPrimitive(useUdp))
-            put("watchdogSec", JsonPrimitive(watchdogSec.coerceAtLeast(5)))
-            put("dns", JsonArray(dnsServers.map(::JsonPrimitive)))
-        }.toString()
-        val res = TurnNativeBridge.nativeStartJson(
-            configJson = configPayload,
-            protector = protector,
-        )
-        if (!res.startsWith("OK:")) {
-            stop()
-            throw IllegalStateException("VK/WB TURN мост: ${res.removePrefix("ERR:")}")
-        }
-        activePort = listenPort
-
-        val ready = withTimeoutOrNull(readyTimeoutMs) {
-            while (true) {
-                val st = status()
-                if (st.activeStreams > 0) return@withTimeoutOrNull true
-                delay(250L)
-            }
-            @Suppress("UNREACHABLE_CODE")
-            false
-        } ?: false
-
-        if (!ready) {
-            val err = status().lastError.ifBlank { "таймаут установления DTLS/TURN потока" }
-            stop()
-            throw IllegalStateException("VK/WB TURN: $err")
-        }
-        listenPort
     }
 
     fun notifyNetworkChange(network: Network?) {
@@ -186,6 +272,13 @@ object TurnBridgeManager {
     }
 
     fun stop() {
+        startGeneration.incrementAndGet()
+        synchronized(nativeLock) {
+            stopNativeLocked()
+        }
+    }
+
+    private fun stopNativeLocked() {
         activePort = 0
         runCatching {
             TurnNativeBridge.ensureLoaded()

@@ -2,7 +2,6 @@ package com.remontyash.relay
 
 import android.app.ActivityManager
 import android.app.Application
-import android.content.ComponentCallbacks2
 import android.system.Os
 import com.github.kr328.clash.core.CitrusEngine
 import com.remontyash.relay.vpn.GeoDatabaseManager
@@ -29,13 +28,6 @@ class RemontyashApp : Application() {
             runCatching { GeoDatabaseManager.ensureBundledGeoDatabases(this@RemontyashApp) }
             runCatching { CitrusEngine.init(this@RemontyashApp) }
             coreReady.complete(Unit)
-        }
-    }
-
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            runCatching { System.gc() }
         }
     }
 

@@ -1360,16 +1360,29 @@ object SubscriptionParser {
         )
     }
 
-    private fun isValidBrokerUrl(raw: String): Boolean {
-        val parsed = raw.trim().toHttpUrlOrNull() ?: return false
+    internal fun isValidBrokerUrl(raw: String, allowDebugLoopback: Boolean = BuildConfig.DEBUG): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it.isWhitespace() }) return false
+        val parsed = trimmed.toHttpUrlOrNull() ?: return false
         if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
         val scheme = parsed.scheme.lowercase(Locale.ROOT)
         val host = parsed.host.lowercase(Locale.ROOT)
         if (scheme == "https") return isValidServerHost(host)
-        return BuildConfig.DEBUG &&
+        return allowDebugLoopback &&
             scheme == "http" &&
             (host == "localhost" || host == "127.0.0.1" || host == "::1")
     }
+
+    internal fun isValidTurnParams(turn: TurnParams, allowDebugLoopback: Boolean = false): Boolean {
+        if (turn.source !in VALID_TURN_SOURCES) return false
+        if (turn.mtu !in 1280..1420) return false
+        if (turn.brokerUrl.isNotBlank() && !isValidBrokerUrl(turn.brokerUrl, allowDebugLoopback = allowDebugLoopback)) {
+            return false
+        }
+        return true
+    }
+
+    private val VALID_TURN_SOURCES = setOf("vk", "wb")
 
     private fun parseSsUri(raw: String, group: String): ServerNode? {
         var rest = raw.substring(5)

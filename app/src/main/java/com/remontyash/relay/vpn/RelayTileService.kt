@@ -112,7 +112,6 @@ class RelayTileService : TileService() {
                     }
 
                     val params = repo.readTileParams()
-                    val perfProfile = repo.loadState().settings.perfProfile
                     val intent = RelayVpnService.buildStartIntent(
                         context = this@RelayTileService,
                         profileDir = File(params.profileDirPath),
@@ -124,7 +123,7 @@ class RelayTileService : TileService() {
                         autoFailover = params.autoFailover,
                         splitMode = params.splitMode,
                         splitPackages = params.splitPackages,
-                        perfProfile = perfProfile,
+                        perfProfile = params.perfProfile,
                     )
                     val started = runCatching {
                         ContextCompat.startForegroundService(this@RelayTileService, intent)

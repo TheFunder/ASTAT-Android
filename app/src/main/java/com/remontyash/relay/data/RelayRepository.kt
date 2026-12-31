@@ -9,6 +9,8 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -31,8 +33,7 @@ class RelayRepository(context: Context) {
 
     private val stringMapSerializer = MapSerializer(String.serializer(), String.serializer())
 
-    @Synchronized
-    fun loadState(): StoredRelayState {
+    fun loadState(): StoredRelayState = synchronized(FILE_LOCK) {
         loadStateFromFile(stateFile)?.let { (loaded, wasPlaintext) ->
             if (wasPlaintext) {
                 // Transparently migrate legacy plaintext state file to Keystore AES-256-GCM.
@@ -86,25 +87,21 @@ class RelayRepository(context: Context) {
         }.getOrNull()
     }
 
-    @Synchronized
-    fun saveState(state: StoredRelayState) {
-        val plainBytes = json.encodeToString(StoredRelayState.serializer(), state)
-            .toByteArray(StandardCharsets.UTF_8)
-        val payload = try {
-            encryptWithKeystore(plainBytes)
-        } catch (_: Exception) {
-            runCatching {
-                com.remontyash.relay.vpn.RelayVpnService.appendLog(
-                    "WARN",
-                    "Android Keystore недоступен — сохранение состояния без шифрования",
-                )
-            }
-            plainBytes.copyOf()
-        } finally {
-            plainBytes.fill(0)
+    fun saveState(state: StoredRelayState): Boolean = synchronized(FILE_LOCK) {
+        val ok = saveStateToFiles(
+            stateFile = stateFile,
+            stateBakFile = stateBakFile,
+            state = state,
+            json = json,
+            encryptFn = ::encryptWithKeystore,
+            onLog = { level, msg ->
+                runCatching { com.remontyash.relay.vpn.RelayVpnService.appendLog(level, msg) }
+            },
+        )
+        if (ok) {
+            syncRuntimePrefs(state.settings)
         }
-        writeFileAtomicBytes(stateFile, payload, backupFile = stateBakFile)
-        syncRuntimePrefs(state.settings)
+        ok
     }
 
     private fun hasEncryptedHeader(bytes: ByteArray): Boolean {
@@ -165,14 +162,14 @@ class RelayRepository(context: Context) {
         return cipher.doFinal(ct)
     }
 
-    @Synchronized
-    fun updateSelectedServerId(serverId: String) {
-        if (serverId.isBlank()) return
+    fun updateSelectedServerId(serverId: String): Boolean = synchronized(FILE_LOCK) {
+        if (serverId.isBlank()) return false
         val current = loadState()
-        if (current.nodes.none { it.id == serverId }) return
+        if (current.nodes.none { it.id == serverId }) return false
         if (current.settings.selectedServerId != serverId) {
-            saveState(current.copy(settings = current.settings.copy(selectedServerId = serverId)))
+            return saveState(current.copy(settings = current.settings.copy(selectedServerId = serverId)))
         }
+        true
     }
 
     fun syncRuntimePrefs(settings: AppSettings) {
@@ -184,15 +181,15 @@ class RelayRepository(context: Context) {
             .putString(KEY_SPLIT_MODE, settings.splitTunnelMode.name)
             .putStringSet(KEY_SPLIT_PACKAGES, settings.splitTunnelPackages.toSet())
             .putString(KEY_SELECTED_SERVER_ID, settings.selectedServerId)
+            .putString(KEY_PERF_PROFILE, settings.perfProfile.id)
             .apply()
     }
 
-    @Synchronized
     fun writeActiveProfileConfig(
         configYaml: String,
         selectedProxyName: String,
         proxyNameToNodeId: Map<String, String>? = null,
-    ): File {
+    ): File = synchronized(FILE_LOCK) {
         profileDir.mkdirs()
         val configFile = File(profileDir, "config.yaml")
         writeFileAtomicBytes(configFile, configYaml.toByteArray(StandardCharsets.UTF_8), backupFile = null)
@@ -205,11 +202,10 @@ class RelayRepository(context: Context) {
             .putString(KEY_SELECTED_PROXY_NAME, selectedProxyName)
             .putBoolean(KEY_HAS_PROFILE, configYaml.isNotBlank())
             .apply()
-        return profileDir
+        profileDir
     }
 
-    @Synchronized
-    fun readActiveProxyNodeMap(): Map<String, String> {
+    fun readActiveProxyNodeMap(): Map<String, String> = synchronized(FILE_LOCK) {
         if (!proxyMapFile.isFile) return emptyMap()
         return runCatching {
             json.decodeFromString(stringMapSerializer, proxyMapFile.readText(StandardCharsets.UTF_8))
@@ -228,6 +224,9 @@ class RelayRepository(context: Context) {
         val splitMode = runCatching {
             SplitTunnelMode.valueOf(prefs.getString(KEY_SPLIT_MODE, SplitTunnelMode.DISABLED.name)!!)
         }.getOrDefault(SplitTunnelMode.DISABLED)
+        val perfRaw = prefs.getString(KEY_PERF_PROFILE, PerfProfile.BALANCED.id)
+        val perfProfile = PerfProfile.entries.firstOrNull { it.id == perfRaw || it.name == perfRaw }
+            ?: PerfProfile.BALANCED
         return TileLaunchParams(
             profileDirPath = prefs.getString(KEY_PROFILE_DIR, profileDir.absolutePath)
                 ?: profileDir.absolutePath,
@@ -238,34 +237,8 @@ class RelayRepository(context: Context) {
             autoFailover = prefs.getBoolean(KEY_AUTO_FAILOVER, true),
             splitMode = splitMode,
             splitPackages = prefs.getStringSet(KEY_SPLIT_PACKAGES, emptySet())?.toSet() ?: emptySet(),
+            perfProfile = perfProfile,
         )
-    }
-
-    private fun writeFileAtomicBytes(target: File, bytes: ByteArray, backupFile: File?) {
-        val parent = target.parentFile ?: error("Missing parent directory for ${target.name}")
-        parent.mkdirs()
-        val tmp = File(parent, "${target.name}.tmp")
-        FileOutputStream(tmp).use { fos ->
-            fos.write(bytes)
-            fos.flush()
-            fos.fd.sync()
-        }
-        if (backupFile != null && target.isFile && target.length() > 0L) {
-            val bakTmp = File(parent, "${backupFile.name}.tmp")
-            runCatching {
-                target.copyTo(bakTmp, overwrite = true)
-                FileOutputStream(bakTmp, true).use { it.fd.sync() }
-                if (!bakTmp.renameTo(backupFile)) {
-                    bakTmp.delete()
-                }
-            }.onFailure {
-                bakTmp.delete()
-            }
-        }
-        if (!tmp.renameTo(target)) {
-            tmp.delete()
-            error("Не удалось атомарно сохранить ${target.name}")
-        }
     }
 
     data class TileLaunchParams(
@@ -277,9 +250,11 @@ class RelayRepository(context: Context) {
         val autoFailover: Boolean,
         val splitMode: SplitTunnelMode,
         val splitPackages: Set<String>,
+        val perfProfile: PerfProfile = PerfProfile.BALANCED,
     )
 
     companion object {
+        private val FILE_LOCK = Any()
         private val ENC_MAGIC = "ASTATENC1".toByteArray(StandardCharsets.US_ASCII)
         private const val ENC_IV_LEN = 12
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -296,5 +271,87 @@ class RelayRepository(context: Context) {
         private const val KEY_AUTO_FAILOVER = "auto_failover"
         private const val KEY_SPLIT_MODE = "split_mode"
         private const val KEY_SPLIT_PACKAGES = "split_packages"
+        private const val KEY_PERF_PROFILE = "perf_profile"
+
+        internal fun saveStateToFiles(
+            stateFile: File,
+            stateBakFile: File,
+            state: StoredRelayState,
+            json: Json,
+            encryptFn: (ByteArray) -> ByteArray,
+            onLog: (String, String) -> Unit = { _, _ -> },
+        ): Boolean = synchronized(FILE_LOCK) {
+            val plainBytes = json.encodeToString(StoredRelayState.serializer(), state)
+                .toByteArray(StandardCharsets.UTF_8)
+            val payload = try {
+                encryptFn(plainBytes)
+            } catch (e: Exception) {
+                onLog(
+                    "ERROR",
+                    "Android Keystore недоступен — сохранение состояния отклонено (fail-closed): ${e.javaClass.simpleName}",
+                )
+                return@synchronized false
+            } finally {
+                plainBytes.fill(0)
+            }
+            if (payload.isEmpty()) {
+                onLog("ERROR", "Шифрование состояния вернуло пустой буфер — сохранение отклонено")
+                return@synchronized false
+            }
+            writeFileAtomicBytes(stateFile, payload, backupFile = stateBakFile)
+            true
+        }
+
+        internal fun writeFileAtomicBytes(target: File, bytes: ByteArray, backupFile: File?) {
+            synchronized(FILE_LOCK) {
+                val parent = target.parentFile ?: error("Missing parent directory for ${target.name}")
+                parent.mkdirs()
+                val tmp = File.createTempFile("astat-", ".tmp", parent)
+                try {
+                    FileOutputStream(tmp).use { fos ->
+                        fos.write(bytes)
+                        fos.flush()
+                        fos.fd.sync()
+                    }
+                    if (backupFile != null && target.isFile && target.length() > 0L) {
+                        val bakTmp = File.createTempFile("astat-bak-", ".tmp", parent)
+                        try {
+                            runCatching {
+                                target.copyTo(bakTmp, overwrite = true)
+                                FileOutputStream(bakTmp, true).use { it.fd.sync() }
+                                moveAtomically(bakTmp, backupFile)
+                            }.onFailure {
+                                bakTmp.delete()
+                            }
+                        } finally {
+                            if (bakTmp.exists()) bakTmp.delete()
+                        }
+                    }
+                    if (!moveAtomically(tmp, target)) {
+                        error("Не удалось атомарно сохранить ${target.name}")
+                    }
+                } finally {
+                    if (tmp.exists()) tmp.delete()
+                }
+            }
+        }
+
+        private fun moveAtomically(src: File, dest: File): Boolean {
+            if (src.renameTo(dest)) return true
+            return runCatching {
+                Files.move(
+                    src.toPath(),
+                    dest.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            }.recoverCatching {
+                Files.move(
+                    src.toPath(),
+                    dest.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.isSuccess
+        }
     }
 }
