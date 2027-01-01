@@ -1,11 +1,11 @@
-# ASTAT `6.3.1` для Android
+# ASTAT `7.0.0` для Android
 
 <p align="center">
-  <strong>Оптический Relay-клиент для Android с интерфейсом Liquid Glass 2.0 (AGSL) и нативным ядром Citrus</strong>
+  <strong>Оптический Relay-клиент «Prism» для Android с интерфейсом Liquid Glass 2.0 (AGSL) и нативным ядром Citrus</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-6.3.1%20Liquid-38BDF8?style=flat-square" alt="Version 6.3.1" />
+  <img src="https://img.shields.io/badge/Version-7.0.0%20Prism-38BDF8?style=flat-square" alt="Version 7.0.0 Prism" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-34D399?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin%20%2B%20Compose-AGSL%20%2B%20R8-2563EB?style=flat-square" alt="Kotlin Compose AGSL" />
   <img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" alt="MIT License" />
@@ -16,11 +16,19 @@
 **ASTAT для Android** — мобильный клиент в едином оптическом стиле с [десктопной версией ASTAT](https://github.com/TheFunder/ASTAT), построенный на ядре **Citrus (`citrus-core` JNI + `sing-tun`)** и аппаратном интерфейсе **Jetpack Compose + AGSL**.
 
 > [!IMPORTANT]
-> Релиз **`6.3.1`** сохраняет `applicationId = "com.remontyash.relay"`, релизную подпись и формат хранилища (`versionCode = 60301..60304` по ABI), поэтому устанавливается поверх `6.x` без потери подписок, узлов и правил Split-Tunneling.
+> Релиз **`7.0.0` («Prism»)** переводит внутренние пакеты на `app.astat.android` (`namespace`, `AstatApp`, `Theme.Astat`, `astat_vpn`), сохраняя `applicationId = "com.remontyash.relay"`, релизную подпись и зашифрованный формат хранилища (`versionCode = 70000..70003` по ABI), поэтому устанавливается поверх `6.3.1` без потери подписок, серверов и правил Split-Tunneling. Включён read-only `MigrationExportProvider` (с `signature`-разрешением и проверкой SHA-256 сертификата) для будущего перехода на новый пакет `app.astat.android`.
 
 ---
 
-## Что нового в `v6.3.1`
+## Что нового в `v7.0.0` «Prism»
+
+- **Балансировщик `AUTO` по умолчанию и 5 целей (`AutoGoal`):** `Быстрый`, `Стабильный`, `Игры`, `Стриминг`, `Баланс` (`url-test` / `fallback` / `load-balance`, `unified-delay: true`, `lazy: false` при активном VPN; `vkturn` изолирован).
+- **Умный автотест (`HealthProbePool`):** до 8 воркеров с `1.5с` silent-release при отсутствии живых серверов, явные состояния `NodeHealth` (`Untested`, `Testing`, `Alive`, `Cached`, `Dead`), сводка «X / Y живых · Z не отвечают · W тест…», прогресс-бар, фильтры `Все` / `Живые` / `Скрыть мёртвые`, 4-полосный индикатор и блокировка порядка `_pinned`.
+- **Главная и паритет UX:** строка `Авто (Быстрый) → <flag> <node> · <ms>`, чипы целей, кнопка спасения **«Перейти на Авто»**, опциональный **Exit IP / Country** (через туннель, IP маскирован) и предупреждения о квоте подписок.
+- **Паритет настроек и безопасности:** удалён `global-client-fingerprint`, удалён неиспользуемый `SmartRouter.kt`, добавлен **фиксированный `mixed-port` + `Allow LAN`** (отклоняется без CSPRNG-пароля), **`fragment-opts` и `SingMux`** (выключены по умолчанию, авто-пропуск на HY2/WebRTC), импорт **`awg://` и AmneziaWG `.conf`**, опциональный **`transfer_check` (только Wi-Fi / `NET_CAPABILITY_NOT_METERED`)**.
+- **Честный Android Kill Switch:** живой статус `Always-On` / `Lockdown` ОС, переход в настройки VPN в 1 тап и опциональный внутриприложенческий fail-closed guard.
+
+## Предыдущий релиз `v6.3.1`
 
 - **Надёжная активация прокси подписок внутри туннеля:** `activeLocalProxy` устанавливается только при успешной записи `mixed-port` в `config.yaml` (иначе логируется предупреждение и выполняется безопасный сброс в `null`).
 
@@ -52,10 +60,10 @@
 
 | Файл | Архитектура | `versionCode` |
 |---|---|---:|
-| `ASTAT-6.3.1-arm64-v8a-release.apk` | Современные смартфоны (ARM64) | `60304` |
-| `ASTAT-6.3.1-armeabi-v7a-release.apk` | Старые устройства (ARMv7) | `60302` |
-| `ASTAT-6.3.1-x86_64-release.apk` | Эмуляторы / x86_64 | `60303` |
-| `ASTAT-6.3.1-universal-release.apk` | Универсальный APK | `60301` |
+| `ASTAT-7.0.0-arm64-v8a-release.apk` | Современные смартфоны (ARM64) | `70003` |
+| `ASTAT-7.0.0-x86_64-release.apk` | Эмуляторы / x86_64 | `70002` |
+| `ASTAT-7.0.0-armeabi-v7a-release.apk` | Старые устройства (ARMv7) | `70001` |
+| `ASTAT-7.0.0-universal-release.apk` | Универсальный APK | `70000` |
 
 ---
 

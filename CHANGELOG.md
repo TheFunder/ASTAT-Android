@@ -1,5 +1,32 @@
 # Changelog — ASTAT Android
 
+## [7.0.0] — 2027-01-01 «Prism»
+
+### Внутренняя де-легасификация и мост миграции v7.0.0 «Prism»
+- **Внутренний namespace и пакеты (`app.astat.android`):** `rootProject.name = "ASTAT-Android"`, `namespace = "app.astat.android"`, классы переименованы (`AstatApp`, `Theme.Astat`, `AstatTheme`), обновлены `AndroidManifest.xml` и `proguard-rules.pro`. `applicationId = "com.remontyash.relay"` сохранён для бесшовного обновления поверх `v6.3.1` без потери данных.
+- **Убран `LEGACY_GITHUB_REPO` и старый allowlist URL (`AppBrand`, `AppUpdater`):** `ACTION_INSTALL_RESULT = "app.astat.android.UPDATE_INSTALL_RESULT"`.
+- **Интенты и канал уведомлений (`RelayVpnService`):** `app.astat.android.action.{START_VPN,STOP_VPN,SWITCH_PROXY}`, канал уведомлений `astat_vpn` (на API 26+ старый канал удаляется автоматически).
+- **Однократная атомарная миграция настроек (`LegacyPrefsMigrator`):** перенос `SharedPreferences` `runtime` и `geo_meta` в `astat_runtime` и `astat_geo_meta` с сохранением `relay_state.json` и ключа Keystore `astat_relay_state_key_v1`.
+- **Убрано автоматическое переименование серверов (`Models.kt`):** удалены `REGEX_REMONTYASH*`, `brandLabel` и `normalizeLegacyPrefix` — имена серверов отображаются дословно как в подписке.
+- **Read-only `MigrationExportProvider`:** экспорт зашифрованного (при передаче — защищённого `signature`-разрешением `com.remontyash.relay.permission.MIGRATE_DATA` и проверкой SHA-256 сертификата вызывающего пакета) снимка состояния для будущего кросс-пакетного переезда `com.remontyash.relay` → `app.astat.android`.
+
+### Day-0 исправления v6.3.1
+- **Убран дрифт `global-client-fingerprint` (`CitrusConfigBuilder`):** верхнеуровневый ключ полностью удалён для 1:1 совместимости схемы с Windows-ядром; выбранный `clientFingerprint` применяется точечно на VLESS/Trojan/AnyTLS.
+- **Удалён неиспользуемый `SmartRouter.kt` (+ устаревший `SmartRouterTest.kt`)** после проверки нулевых ссылок.
+
+### Единый UX ядра v7.0.0 «Prism» (паритет с Windows)
+- **Балансировщик `AUTO` по умолчанию и 5 целей (`AutoGoal`):** `Fastest`, `Stable`, `Gaming`, `Streaming`, `Balance` (обратно совместимы со старым `relay_state.json`). По умолчанию `PROXY` выбирает `AUTO` (`vkturn`/`wbturn` остаются исключёнными из `AUTO` из-за singleton sidecar). Маппинг на `url-test` / `fallback` / `load-balance` (`sticky-sessions` / `consistent-hashing`), интервалы `60–180с`, `tolerance`, `expected-status: "204"`, `unified-delay: true`, `lazy: false` при активном VPN (и `true` в простое).
+- **Автотест после импорта/обновления подписок (`HealthProbePool`):** ограниченный параллельный пул (`8` воркеров, **`1.5с` silent-release** при отсутствии живых нод, до `20` открытых проб), явное разделение `NodeHealth`: `Untested`, `Testing`, `Alive(ms)`, `Cached(ms)`, `Dead(error)` (мёртвые и непроверенные больше никогда не сливаются в `"—"`).
+- **Главная и Серверы:** строка **`Авто (Быстрый) → <flag> <node> · <ms>`**, компактные чипы 5 целей, кнопка спасения **`«Перейти на Авто»`** при отказе ручного выбора и живом `AUTO`. В «Серверах»: строка **`«X / Y живых · Z не отвечают · W тест…»`**, сегментированный прогресс-бар, фильтры **`Все` / `Живые` / `Скрыть мёртвые`**, семантические цвета и 4-полосный индикатор сигнала (совместимые с obsidian AGSL), блокировка порядка строк **`_pinned`** во время live-обновлений и предупреждения о квоте (`Мало трафика` / `Лимит исчерпан`).
+- **Опциональный `transfer_check` (выключен по умолчанию):** строго ограничен проверкой **`NET_CAPABILITY_NOT_METERED`** (только Wi-Fi / безлимит) с явным предупреждением о мобильных данных.
+
+### Кроссплатформенный паритет и честный Android Kill Switch
+- **Фиксированный `mixed-port` и `Allow LAN`:** по умолчанию `127.0.0.1`; `allow-lan: true` **принудительно отклоняется без надёжного CSPRNG-пароля** (мин. 12 символов, без логирования учётных данных).
+- **Опциональные `fragment-opts` и `SingMux` (выключены по умолчанию):** строгая валидация диапазонов/протоколов, автоматический пропуск на `Hysteria2`/`WebRTC` и `TURN`.
+- **Импорт `awg://` и AmneziaWG INI (`.conf`):** clean-room парсер параметров `Jc/Jmin/Jmax/S1/S2/H1..H4` с бейджем `AWG`, без дублирования приватных ключей и с редактированием в `LogSanitizer`.
+- **Опциональный `Exit IP / Country`:** только по нажатию через активный loopback-прокси туннеля (SSRF-защита, без редиректов), IP маскирован до нажатия.
+- **Честный Android Kill Switch:** реальное определение `isAlwaysOn` / `isLockdownEnabled` (`API 29+`) с подсказками `Settings.Secure`, живая карточка со статусом («Системная блокировка активна» / «Постоянный VPN (без Lockdown)» / «Только защита маршрутов» / «Не активен»), переход в `Settings.ACTION_VPN_SETTINGS` в один тап и опциональный внутриприложенческий fail-closed guard.
+
 ## [6.3.1] — 2027-01-01
 
 ### Хотфикс надёжности локального прокси подписок
@@ -22,7 +49,7 @@
 - **Fail-closed хранилище (`RelayRepository`):** удалён тихий fallback на открытый текст при сбое Android Keystore; добавлена межпроцессная/межэкземплярная блокировка `FILE_LOCK` и уникальные временные файлы (`File.createTempFile`).
 - **Жизненный цикл подписок и VPN (`RelayViewModel`, `RelayVpnService`, `TurnBridgeManager`):** исключено воскрешение удалённых подписок, добавлен счётчик активных обновлений `AtomicInteger`, отмена активных запросов при удалении, сериализация `selectServer`/`startVpnWithNode` через `Mutex` + поколение, защита Always-On от гонки с `ACTION_STOP`, безусловная очистка `libvkturn.so` и таблиц трафика в `onDestroy()`/`teardownCoreLocked()`.
 - **Валидация и SSRF (`TurnBridgeManager`, `CitrusConfigBuilder`, `RelayViewModel`, `UpdateInstallReceiver`):** добавлена DNS SSRF-проверка `brokerUrl`, повторная проверка `node.turn` при импорте бэкапа, общая строгая валидация `rawProxyConfigJson` и `extraParamsJson`, ограничение MTU профиля `THROUGHPUT` до `1500`, строгий `DOMAIN_RULE_REGEX` и точный allowlist системных установщиков обновлений.
-- **Память и конкурентность (`QrCodeDecoder`, `RemontyashApp`, `RelayTileService`, `GeoDatabaseManager`, `AppUpdater`):** двухпроходное потоковое декодирование QR и переиспользование буферов `ThreadLocal`, удаление `System.gc()` из `onTrimMemory()`, чтение `perf_profile` из runtime prefs в QS-плитке, атомарные флаги `AtomicBoolean` в `GeoDatabaseManager` и `AppUpdater`.
+- **Память и конкурентность (`QrCodeDecoder`, `AstatApp`, `RelayTileService`, `GeoDatabaseManager`, `AppUpdater`):** двухпроходное потоковое декодирование QR и переиспользование буферов `ThreadLocal`, удаление `System.gc()` из `onTrimMemory()`, чтение `perf_profile` из runtime prefs в QS-плитке, атомарные флаги `AtomicBoolean` в `GeoDatabaseManager` и `AppUpdater`.
 
 ## [3.3.2] — 2026-12-17
 

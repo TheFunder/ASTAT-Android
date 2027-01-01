@@ -9,8 +9,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-val appVersionName = "6.3.1"
-val appBaseVersionCode = 60301
+val appVersionName = "7.0.0"
+val appBaseVersionCode = 70000
 
 val abiVersionCodes = mapOf(
     "armeabi-v7a" to 1,
@@ -37,7 +37,7 @@ base {
 }
 
 android {
-    namespace = "com.remontyash.relay"
+    namespace = "app.astat.android"
     compileSdk = 36
 
     defaultConfig {

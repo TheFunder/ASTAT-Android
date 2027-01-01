@@ -4,13 +4,15 @@
 }
 
 # App brand & exported/reflection-instantiated Android components
--keep class com.remontyash.relay.core.AppBrand { *; }
--keep class com.remontyash.relay.update.UpdateInstallReceiver { *; }
--keep class com.remontyash.relay.vpn.RelayVpnService { *; }
--keep class com.remontyash.relay.vpn.RelayTileService { *; }
+-keep class app.astat.android.core.AppBrand { *; }
+-keep class app.astat.android.update.UpdateInstallReceiver { *; }
+-keep class app.astat.android.vpn.RelayVpnService { *; }
+-keep class app.astat.android.vpn.RelayTileService { *; }
+-keep class app.astat.android.vpn.TurnBridgeStatus { *; }
+-keep class app.astat.android.migration.MigrationExportProvider { *; }
+# Bound to prebuilt libvkturn.so JNI symbols
 -keep class com.remontyash.relay.vpn.TurnNativeBridge { *; }
 -keep interface com.remontyash.relay.vpn.TurnSocketProtector { *; }
--keep class com.remontyash.relay.vpn.TurnBridgeStatus { *; }
 
 # Keep AndroidViewModel(Application) constructors instantiated via reflection
 -keepclassmembers class * extends androidx.lifecycle.AndroidViewModel {
@@ -19,12 +21,12 @@
 
 # kotlinx.serialization (scoped to project packages instead of global wildcard)
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations
--keep,includedescriptorclasses class com.remontyash.relay.**$$serializer { *; }
+-keep,includedescriptorclasses class app.astat.android.**$$serializer { *; }
 -keep,includedescriptorclasses class com.github.kr328.clash.core.**$$serializer { *; }
--keepclassmembers class com.remontyash.relay.** {
+-keepclassmembers class app.astat.android.** {
     *** Companion;
 }
--keepclassmembers class com.remontyash.relay.**$Companion {
+-keepclassmembers class app.astat.android.**$Companion {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclassmembers class com.github.kr328.clash.core.** {
@@ -33,7 +35,7 @@
 -keepclassmembers class com.github.kr328.clash.core.**$Companion {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keepclassmembers class com.remontyash.relay.** {
+-keepclassmembers class app.astat.android.** {
     @kotlinx.serialization.Serializable <fields>;
 }
 -keepclassmembers class com.github.kr328.clash.core.** {

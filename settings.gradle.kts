@@ -14,6 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "RemontyashRelay"
+rootProject.name = "ASTAT-Android"
 include(":citrus-core")
 include(":app")

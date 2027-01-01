@@ -17,8 +17,12 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
+    <permission
+        android:name="com.remontyash.relay.permission.MIGRATE_DATA"
+        android:protectionLevel="signature" />
+
     <application
-        android:name=".RemontyashApp"
+        android:name=".AstatApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
@@ -28,7 +32,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.RemontyashRelay"
+        android:theme="@style/Theme.Astat"
         android:usesCleartextTraffic="false">
 
         <activity
@@ -74,6 +78,12 @@
         <receiver
             android:name=".update.UpdateInstallReceiver"
             android:exported="false" />
+
+        <provider
+            android:name=".migration.MigrationExportProvider"
+            android:authorities="com.remontyash.relay.migration"
+            android:exported="true"
+            android:readPermission="com.remontyash.relay.permission.MIGRATE_DATA" />
     </application>
 
 </manifest>
