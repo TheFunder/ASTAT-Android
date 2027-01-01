@@ -67,6 +67,30 @@ object QrCodeDecoder {
     internal fun obtainLuminanceBuffer(minSize: Int): ByteArray =
         obtainReusableBuffer(threadLocalLuminanceBuffer, minSize)
 
+    internal fun copyRowPaddedLuminance(
+        data: ByteArray,
+        remaining: Int,
+        tight: ByteArray,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+    ) {
+        var dstOff = 0
+        for (y in 0 until height) {
+            val srcOff = y * rowStride
+            val copyLen = minOf(width, remaining - srcOff)
+            if (copyLen <= 0) {
+                java.util.Arrays.fill(tight, dstOff, dstOff + width, 0.toByte())
+            } else {
+                System.arraycopy(data, srcOff, tight, dstOff, copyLen)
+                if (copyLen < width) {
+                    java.util.Arrays.fill(tight, dstOff + copyLen, dstOff + width, 0.toByte())
+                }
+            }
+            dstOff += width
+        }
+    }
+
     fun classifyPayload(raw: String): QrPayloadResult {
         if (raw.length > MAX_QR_TEXT_BYTES) {
             return QrPayloadResult.Invalid("QR-код превышает допустимый размер")
@@ -125,14 +149,7 @@ object QrCodeDecoder {
             val data = obtainReusableBuffer(threadLocalRawPlaneBuffer, remaining)
             buffer.get(data, 0, remaining)
             val tight = obtainLuminanceBuffer(tightSize)
-            var dstOff = 0
-            for (y in 0 until height) {
-                val srcOff = y * rowStride
-                val copyLen = minOf(width, remaining - srcOff)
-                if (copyLen <= 0) break
-                System.arraycopy(data, srcOff, tight, dstOff, copyLen)
-                dstOff += width
-            }
+            copyRowPaddedLuminance(data, remaining, tight, width, height, rowStride)
             tight
         } else if (pixelStride > 1) {
             val data = obtainReusableBuffer(threadLocalRawPlaneBuffer, remaining)

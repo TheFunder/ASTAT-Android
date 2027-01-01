@@ -745,7 +745,7 @@ private fun ServerNodeRow(
                     if (connectedHere) {
                         FrostedChip(text = "LIVE", accented = true)
                     }
-                    if (node.insecure) {
+                    if (node.skipCertVerify || node.insecure) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -762,7 +762,7 @@ private fun ServerNodeRow(
                                 modifier = Modifier.size(10.dp),
                             )
                             Text(
-                                text = "TLS",
+                                text = "TLS !",
                                 fontFamily = MonoFamily,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,

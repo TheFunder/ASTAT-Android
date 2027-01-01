@@ -296,6 +296,8 @@ object CitrusConfigBuilder {
         useMrsRules: Boolean = true,
         hasLocalRuMrs: Boolean = false,
         vkTurnLocalPort: Int? = null,
+        localProxyPort: Int? = null,
+        localProxyAuth: String? = null,
     ): BuiltCitrusConfig {
         val ordered = buildList {
             add(selected)
@@ -504,6 +506,11 @@ object CitrusConfigBuilder {
                 )
             ),
         )
+        if (localProxyPort != null && localProxyPort in 1..65535 && !localProxyAuth.isNullOrBlank()) {
+            root["mixed-port"] = JsonPrimitive(localProxyPort)
+            root["bind-address"] = JsonPrimitive("127.0.0.1")
+            root["authentication"] = JsonArray(listOf(JsonPrimitive(localProxyAuth)))
+        }
         if (useMrsActive) {
             root["rule-providers"] = JsonObject(
                 mapOf(
@@ -590,6 +597,47 @@ object CitrusConfigBuilder {
             selectedProxyName = selectedName,
             nodeIdToProxyName = idToName,
         )
+    }
+
+    /**
+     * Ensures a loopback-only authenticated mixed HTTP/SOCKS proxy is configured in the
+     * generated Clash/Citrus YAML without ever enabling LAN access.
+     */
+    internal fun injectLocalProxyIntoYaml(
+        yaml: String,
+        port: Int,
+        authEntry: String,
+    ): String {
+        require(port in 1..65535) { "Invalid local proxy port" }
+        require(authEntry.isNotBlank() && authEntry.contains(':')) { "Invalid local proxy auth entry" }
+        val dropPrefixes = listOf("mixed-port:", "port:", "socks-port:", "bind-address:", "allow-lan:", "authentication:")
+        val srcLines = yaml.lineSequence().toList()
+        val filtered = ArrayList<String>(srcLines.size + 6)
+        var skippingList = false
+        for (line in srcLines) {
+            val isTopLevel = line.isNotEmpty() && !line[0].isWhitespace()
+            if (isTopLevel) {
+                skippingList = false
+                val trimmed = line.trimStart()
+                if (dropPrefixes.any { trimmed.startsWith(it) }) {
+                    if (trimmed.startsWith("authentication:")) {
+                        skippingList = true
+                    }
+                    continue
+                }
+            } else if (skippingList) {
+                continue
+            }
+            filtered.add(line)
+        }
+        val header = buildList {
+            add("allow-lan: false")
+            add("bind-address: ${yamlScalar("127.0.0.1")}")
+            add("mixed-port: $port")
+            add("authentication:")
+            add("  - ${yamlScalar(authEntry)}")
+        }
+        return (header + filtered).joinToString(separator = "\n", postfix = "\n")
     }
 
     fun buildSingleProxyYaml(node: ServerNode, rejectInsecureTls: Boolean = true): String {

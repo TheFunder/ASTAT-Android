@@ -22,7 +22,9 @@ uniform float uDark;
 uniform float uIntensity;
 uniform float uShapeSeed;
 uniform float uShapeId;
-uniform float uRgbRibbon;
+uniform float uShapeFade;
+uniform float uShapeScale;
+uniform float uShapeTwist;
 uniform float2 uRippleOrigin;
 uniform float uRippleProg;
 uniform float3 uBase;
@@ -41,14 +43,6 @@ float2 rot2(float2 p, float a) {
     float c = cos(a);
     float s = sin(a);
     return float2(c * p.x - s * p.y, s * p.x + c * p.y);
-}
-
-// Gentle, pearlescent internal RGB light ribbon mixed subtly with the chosen preset colors
-float3 rgbRibbonColor(float phase, float3 cPrim, float3 cSec, float strength, float isDark) {
-    float3 spectrum = 0.5 + 0.5 * cos(6.28318 * (phase + float3(0.0, 0.333, 0.667)));
-    spectrum = mix(spectrum, float3(0.94, 0.96, 1.0), isDark > 0.5 ? 0.18 : 0.24);
-    float3 baseTint = mix(cPrim, cSec, 0.5 + 0.5 * sin(phase * 6.28318));
-    return mix(baseTint, spectrum, clamp(strength, 0.0, 1.0) * (isDark > 0.5 ? 0.64 : 0.54));
 }
 
 float3 evalArc(float2 p, float2 center, float2 axisScale, float rot, float majorR, float tubeW) {
@@ -87,7 +81,6 @@ float3 shadeTube(
     float3 Lrim,
     float phase,
     float sharpness,
-    float rgbStr,
     float isDark
 ) {
     float d = arc.x;
@@ -108,36 +101,26 @@ float3 shadeTube(
     float specKey = pow(max(clamp(dot(reflect(-Lkey, N), V), 0.0, 1.0), 0.0001), sharpness);
     float specRim = pow(max(clamp(dot(reflect(-Lrim, N), V), 0.0, 1.0), 0.0001), sharpness * 0.65);
 
-    float ribPhase = ang * 0.15915 + phase * 0.18;
-    float3 ribbonCol = rgbRibbonColor(ribPhase, cPrim, cSec, rgbStr, isDark);
     float colorFlow = 0.5 + 0.5 * sin(ang * 1.6 + phase * 1.1);
     float3 albedo = mix(cPrim, cSec, smoothstep(0.15, 0.85, colorFlow));
     float ribMod = 0.74 + 0.26 * smoothstep(-0.2, 0.9, sin(ct * 6.0 + ang * 2.0 - phase * 0.8));
 
-    // Delicate glowing internal RGB filament gliding down the core of the frosted tube
-    float threadT = (ct + 0.16 * sin(ang * 2.0 - phase * 0.9)) / 0.22;
-    float innerRibbon = exp(-(threadT * threadT));
-
     float3 body = albedo * ((isDark > 0.5 ? 0.18 : 0.34) + (isDark > 0.5 ? 0.76 : 0.62) * diffKey) * ribMod;
-    body += ribbonCol * innerRibbon * (isDark > 0.5 ? (0.30 + 0.34 * rgbStr) : (0.20 + 0.26 * rgbStr));
-    body += mix(ribbonCol, cHi, 0.45) * rim * (isDark > 0.5 ? 0.54 : 0.38);
+    body += mix(albedo, cHi, 0.45) * rim * (isDark > 0.5 ? 0.54 : 0.38);
     body += cHi * (specKey * (isDark > 0.5 ? 0.56 : 0.50) + specRim * 0.22);
 
-    return body * coreBand + mix(albedo, ribbonCol, 0.35 * rgbStr) * softHalo * (0.45 + 0.35 * colorFlow);
+    return body * coreBand + albedo * softHalo * (0.45 + 0.35 * colorFlow);
 }
 
 float3 shadeGlassVolume(
     float d,
     float2 gradDir,
     float depthFrac,
-    float ribbonPos,
-    float ribbonPhase,
     float3 cPrim,
     float3 cSec,
     float3 cHi,
     float3 Lkey,
     float3 Lrim,
-    float rgbStr,
     float isDark
 ) {
     if (d > 0.20) return float3(0.0);
@@ -150,15 +133,12 @@ float3 shadeGlassVolume(
     float spec = pow(max(clamp(dot(reflect(-Lkey, N), V), 0.0, 1.0), 0.0001), 30.0);
     float spec2 = pow(max(clamp(dot(reflect(-Lrim, N), V), 0.0, 1.0), 0.0001), 18.0);
 
-    float3 ribCol = rgbRibbonColor(ribbonPhase, cPrim, cSec, rgbStr, isDark);
-    float ribGlow = exp(-(ribbonPos * ribbonPos));
     float3 body = mix(cPrim * (isDark > 0.5 ? 0.46 : 0.62), cSec * (isDark > 0.5 ? 0.72 : 0.80), diff * 0.72);
-    body += ribCol * ribGlow * (isDark > 0.5 ? (0.48 + 0.44 * rgbStr) : (0.34 + 0.34 * rgbStr));
-    body += mix(ribCol, cHi, 0.48) * fres * (isDark > 0.5 ? 0.56 : 0.34);
+    body += mix(cSec, cHi, 0.48) * fres * (isDark > 0.5 ? 0.56 : 0.34);
     body += cHi * (spec * (isDark > 0.5 ? 0.60 : 0.38) + spec2 * 0.22);
 
     float halo = exp(-max(d, 0.0) * 14.0) * (isDark > 0.5 ? 0.20 : 0.11);
-    return body * mask + mix(cPrim, ribCol, 0.4 * rgbStr) * halo;
+    return body * mask + cPrim * halo;
 }
 
 float3 toVividPigment(float3 c, float satBoost, float valScale) {
@@ -176,7 +156,8 @@ half4 main(float2 fragCoord) {
     float connP = clamp(uConnecting, 0.0, 1.0);
     float connM = clamp(uConnected, 0.0, 1.0);
     float isDark = uDark;
-    float rgbStr = clamp(uRgbRibbon, 0.0, 1.0);
+    float shapeFade = clamp(uShapeFade, 0.0, 1.0);
+    float shapeScale = max(uShapeScale, 0.5);
     float speed = 0.16 + 0.08 * connP + 0.02 * connM;
 
     float3 cPrim = mix(uCore, uMid, isDark > 0.5 ? 0.55 : 0.30);
@@ -213,8 +194,11 @@ half4 main(float2 fragCoord) {
     float solidMask = 0.0;
     float ao = 0.0;
     float sid = uShapeId;
+    p = rot2(p, uShapeTwist) / shapeScale;
 
-    if (sid < 0.5) {
+    if (shapeFade <= 0.002) {
+        // Hidden at transition nadir: skip figure SDF work completely.
+    } else if (sid < 0.5) {
         // 0: Rings combo — hero torus + cross arc + outer hairline + echoing mini rings & spheres
         float3 arcMain = evalArc(
             p,
@@ -237,14 +221,14 @@ half4 main(float2 fragCoord) {
         float3 arcThin = evalArc(p, float2(-0.02 + sin(t * 0.12) * 0.04, 0.02 + cos(t * 0.13) * 0.03), float2(0.95, 1.05), 0.18, 0.68, 0.012);
         float thinT = max(arcThin.x, 0.0) / 0.016;
         float thinLine = exp(-(thinT * thinT));
-        float3 thinCol = rgbRibbonColor(arcThin.z * 0.15915 + t * speed * 0.6, cSec, cHi, rgbStr * 0.9, isDark) * thinLine * (0.30 + 0.16 * sin(arcThin.z * 2.0 + t * 0.35));
+        float3 thinCol = mix(cSec, cHi, 0.5 + 0.5 * sin(arcThin.z * 2.0 + t * 0.35)) * thinLine * (0.30 + 0.16 * sin(arcThin.z * 2.0 + t * 0.35));
 
         float2 sphC = float2(-0.34 + sin(t * 0.15 + uShapeSeed) * 0.06, -0.24 + cos(t * 0.12) * 0.04);
-        float3 colSph = shadeGlassVolume(length(p - sphC) - 0.19, normalize(p - sphC + float2(0.0001)), clamp(length(p - sphC) / 0.19, 0.0, 1.0), rot2(p - sphC, t * 0.2).y / 0.065, t * speed + uShapeSeed, cPrim, cSec, cHi, Lkey, Lrim, rgbStr, isDark);
-        float3 colMain = shadeTube(arcMain, cPrim, cSec, cHi, Lkey, Lrim, t * speed + uShapeSeed, 24.0, rgbStr, isDark);
-        float3 colCross = shadeTube(arcCross, mix(cPrim, cSec, 0.45), cHi * 0.92, cHi, Lrim, Lkey, -t * speed * 1.15 + uShapeSeed * 1.3, 28.0, rgbStr, isDark);
-        float3 colTop = shadeTube(arcTop, cSec, cPrim, cHi, Lkey, Lrim, t * speed * 0.9 + 1.4, 24.0, rgbStr, isDark) * 0.82;
-        float3 colBot = shadeTube(arcBot, cPrim, cSec, cHi, Lrim, Lkey, -t * speed * 0.85 + 2.5, 24.0, rgbStr, isDark) * 0.80;
+        float3 colSph = shadeGlassVolume(length(p - sphC) - 0.19, normalize(p - sphC + float2(0.0001)), clamp(length(p - sphC) / 0.19, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark);
+        float3 colMain = shadeTube(arcMain, cPrim, cSec, cHi, Lkey, Lrim, t * speed + uShapeSeed, 24.0, isDark);
+        float3 colCross = shadeTube(arcCross, mix(cPrim, cSec, 0.45), cHi * 0.92, cHi, Lrim, Lkey, -t * speed * 1.15 + uShapeSeed * 1.3, 28.0, isDark);
+        float3 colTop = shadeTube(arcTop, cSec, cPrim, cHi, Lkey, Lrim, t * speed * 0.9 + 1.4, 24.0, isDark) * 0.82;
+        float3 colBot = shadeTube(arcBot, cPrim, cSec, cHi, Lrim, Lkey, -t * speed * 0.85 + 2.5, 24.0, isDark) * 0.80;
         figure = colTop + colBot + colSph + colCross * 0.90 + colMain + thinCol;
         if (connP > 0.01) {
             float pBandT = abs(arcMain.x) / 0.036;
@@ -259,12 +243,12 @@ half4 main(float2 fragCoord) {
         float3 arc = evalArc(p, float2(-0.04 + sin(t * 0.12) * 0.04, 0.0 + cos(t * 0.10) * 0.03), float2(0.92, 1.18 + 0.05 * sin(t * 0.14)), -0.35 + sin(t * 0.08) * 0.18 + 0.12 * connM, 0.42, 0.135);
         float3 arcInner = evalArc(p, float2(-0.04 + sin(t * 0.12) * 0.04, 0.0 + cos(t * 0.10) * 0.03), float2(0.92, 1.18 + 0.05 * sin(t * 0.14)), -0.35 + sin(t * 0.08) * 0.18 + 0.12 * connM, 0.42 + 0.032 * sin(arc.z * 3.0 - t * 0.65), 0.034);
         float innerT = max(arcInner.x, 0.0) / 0.042;
-        float3 innerGlow = rgbRibbonColor(arc.z * 0.15915 + t * speed * 1.1 + uShapeSeed, cSec, cHi, max(rgbStr, 0.22), isDark) * exp(-(innerT * innerT)) * (isDark > 0.5 ? 0.58 : 0.40);
+        float3 innerGlow = mix(cSec, cHi, 0.5 + 0.5 * sin(arc.z * 2.0 + t * 0.5)) * exp(-(innerT * innerT)) * (isDark > 0.5 ? 0.52 : 0.36);
         float3 arcT = evalArc(p, float2(-0.34, -0.58 + sin(t * 0.13) * 0.03), float2(1.0, 1.12), 0.42, 0.26, 0.072);
         float3 arcB = evalArc(p, float2(0.34, 0.56 + cos(t * 0.12) * 0.03), float2(1.10, 0.90), -0.45, 0.28, 0.076);
-        figure = shadeTube(arcT, cSec, cPrim, cHi, Lrim, Lkey, -t * speed * 0.9 + 1.1, 24.0, rgbStr, isDark) * 0.84
-               + shadeTube(arcB, cPrim, cSec, cHi, Lkey, Lrim, t * speed * 1.05 + 2.2, 24.0, rgbStr, isDark) * 0.84
-               + shadeTube(arc, cPrim, cSec, cHi, Lkey, Lrim, t * speed + uShapeSeed, 28.0, rgbStr, isDark) + innerGlow;
+        figure = shadeTube(arcT, cSec, cPrim, cHi, Lrim, Lkey, -t * speed * 0.9 + 1.1, 24.0, isDark) * 0.84
+               + shadeTube(arcB, cPrim, cSec, cHi, Lkey, Lrim, t * speed * 1.05 + 2.2, 24.0, isDark) * 0.84
+               + shadeTube(arc, cPrim, cSec, cHi, Lkey, Lrim, t * speed + uShapeSeed, 28.0, isDark) + innerGlow;
         float dMin = min(min(arc.x, arcT.x), arcB.x);
         solidMask = 1.0 - smoothstep(-0.008, 0.012, dMin);
         ao = clamp(exp(-max(dMin + 0.015, 0.0) * 12.0) * 0.15 * amp, 0.0, 0.24);
@@ -273,13 +257,13 @@ half4 main(float2 fragCoord) {
         float2 q = rot2(p, -0.32 + sin(t * 0.09) * 0.10 + 0.10 * connM);
         float3 leftLoop = evalArc(q, float2(-0.29, 0.0), float2(1.02, 1.08), 0.0, 0.28, 0.080);
         float3 rightLoop = evalArc(q, float2(0.29, 0.0), float2(1.02, 1.08), 0.0, 0.28, 0.080);
-        float3 cL = shadeTube(leftLoop, cPrim, cSec, cHi, Lkey, Lrim, t * speed + uShapeSeed, 26.0, rgbStr, isDark);
-        float3 cR = shadeTube(rightLoop, cSec, cPrim, cHi, Lrim, Lkey, -t * speed * 1.05 + 1.57 + uShapeSeed, 26.0, rgbStr, isDark);
+        float3 cL = shadeTube(leftLoop, cPrim, cSec, cHi, Lkey, Lrim, t * speed + uShapeSeed, 26.0, isDark);
+        float3 cR = shadeTube(rightLoop, cSec, cPrim, cHi, Lrim, Lkey, -t * speed * 1.05 + 1.57 + uShapeSeed, 26.0, isDark);
         float twistBlend = smoothstep(-0.18, 0.18, q.x * q.y * 8.0);
         float3 topHalo = evalArc(p, float2(-0.30, -0.56), float2(1.10, 0.86), 0.30, 0.26, 0.044);
         float3 botHalo = evalArc(p, float2(0.32, 0.56), float2(0.92, 1.12), -0.38, 0.25, 0.044);
-        figure = shadeTube(topHalo, cSec, cPrim, cHi, Lkey, Lrim, t * speed * 0.8 + 0.7, 22.0, rgbStr, isDark) * 0.78
-               + shadeTube(botHalo, cPrim, cSec, cHi, Lrim, Lkey, -t * speed * 0.9 + 2.0, 22.0, rgbStr, isDark) * 0.78
+        figure = shadeTube(topHalo, cSec, cPrim, cHi, Lkey, Lrim, t * speed * 0.8 + 0.7, 22.0, isDark) * 0.78
+               + shadeTube(botHalo, cPrim, cSec, cHi, Lrim, Lkey, -t * speed * 0.9 + 2.0, 22.0, isDark) * 0.78
                + mix(cL + cR * 0.85, cR + cL * 0.85, twistBlend);
         float dMin = min(min(leftLoop.x, rightLoop.x), min(topHalo.x, botHalo.x));
         solidMask = 1.0 - smoothstep(-0.008, 0.012, dMin);
@@ -293,8 +277,8 @@ half4 main(float2 fragCoord) {
         float3 innerRing = evalArc(q, float2(0.0), float2(1.0, 2.35), 0.0, 0.26, 0.030);
         float irT = max(innerRing.x, 0.0) / 0.055;
         float irGlow = exp(-(irT * irT)) * (1.0 - smoothstep(-0.01, 0.04, d));
-        float3 irCol = rgbRibbonColor(innerRing.z * 0.15915 + t * speed * 0.9, cPrim, cSec, max(rgbStr, 0.28), isDark);
-        float3 orb = shadeGlassVolume(d, normalize(p - c + float2(0.0001)), clamp(length(p - c) / r, 0.0, 1.0), 10.0, t * speed, cPrim, cSec, cHi, Lkey, Lrim, rgbStr * 0.55, isDark);
+        float3 irCol = mix(cPrim, cSec, 0.5 + 0.5 * sin(innerRing.z + t * speed * 0.9));
+        float3 orb = shadeGlassVolume(d, normalize(p - c + float2(0.0001)), clamp(length(p - c) / r, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark);
 
         float2 s1 = float2(-0.34, -0.54 + sin(t * 0.14) * 0.03);
         float2 s2 = float2(0.36, -0.46 + cos(t * 0.13) * 0.03);
@@ -304,11 +288,11 @@ half4 main(float2 fragCoord) {
         float d2 = length(p - s2) - 0.15;
         float d3 = length(p - s3) - 0.17;
         float d4 = length(p - s4) - 0.14;
-        float3 c1 = shadeGlassVolume(d1, normalize(p - s1 + float2(0.0001)), clamp(length(p - s1) / 0.18, 0.0, 1.0), rot2(p - s1, t * 0.2).y / 0.055, t * speed + 0.5, cSec, cPrim, cHi, Lkey, Lrim, rgbStr, isDark);
-        float3 c2 = shadeGlassVolume(d2, normalize(p - s2 + float2(0.0001)), clamp(length(p - s2) / 0.15, 0.0, 1.0), (p.x - s2.x) / 0.05, -t * speed + 1.4, cPrim, cSec, cHi, Lrim, Lkey, rgbStr * 0.9, isDark);
-        float3 c3 = shadeGlassVolume(d3, normalize(p - s3 + float2(0.0001)), clamp(length(p - s3) / 0.17, 0.0, 1.0), (p.y - s3.y) / 0.055, t * speed + 2.2, cSec, cPrim, cHi, Lkey, Lrim, rgbStr, isDark);
-        float3 c4 = shadeGlassVolume(d4, normalize(p - s4 + float2(0.0001)), clamp(length(p - s4) / 0.14, 0.0, 1.0), (p.x - s4.x) / 0.05, -t * speed + 3.1, cPrim, cSec, cHi, Lrim, Lkey, rgbStr * 0.85, isDark);
-        figure = c1 + c2 + c3 + c4 + orb + irCol * irGlow * (isDark > 0.5 ? 0.85 : 0.62);
+        float3 c1 = shadeGlassVolume(d1, normalize(p - s1 + float2(0.0001)), clamp(length(p - s1) / 0.18, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark);
+        float3 c2 = shadeGlassVolume(d2, normalize(p - s2 + float2(0.0001)), clamp(length(p - s2) / 0.15, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark);
+        float3 c3 = shadeGlassVolume(d3, normalize(p - s3 + float2(0.0001)), clamp(length(p - s3) / 0.17, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark);
+        float3 c4 = shadeGlassVolume(d4, normalize(p - s4 + float2(0.0001)), clamp(length(p - s4) / 0.14, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark);
+        figure = c1 + c2 + c3 + c4 + orb + irCol * irGlow * (isDark > 0.5 ? 0.72 : 0.52);
         float dMin = min(min(d, min(d1, d2)), min(d3, d4));
         solidMask = 1.0 - smoothstep(-0.006, 0.009, dMin);
         ao = clamp(exp(-max(dMin, 0.0) * 11.0) * 0.16 * amp, 0.0, 0.24);
@@ -316,9 +300,7 @@ half4 main(float2 fragCoord) {
         // 4: Cube combo — hero squircle + 4 floating rotated corner monoliths
         float2 q = rot2(p, 0.36 + sin(t * 0.10) * 0.24 + 0.12 * connM);
         float d = sdRoundBox2(q, float2(0.30, 0.30), 0.10);
-        float2 qIn = rot2(p, -0.45 - t * speed * 0.55);
-        float ribT = (abs(sdRoundBox2(qIn, float2(0.18, 0.18), 0.065)) - 0.018) / 0.046;
-        float3 hero = shadeGlassVolume(d, normalize(q + float2(0.0001)), clamp(length(q) / 0.36, 0.0, 1.0), ribT, atan(q.y, q.x) * 0.15915 + t * speed * 0.85, cPrim, cSec, cHi, Lkey, Lrim, rgbStr, isDark);
+        float3 hero = shadeGlassVolume(d, normalize(q + float2(0.0001)), clamp(length(q) / 0.36, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark);
         float2 q1 = rot2(p - float2(-0.34, -0.56), -0.28 + cos(t * 0.08) * 0.12);
         float2 q2 = rot2(p - float2(0.36, -0.50), 0.52 + sin(t * 0.09) * 0.14);
         float2 q3 = rot2(p - float2(0.34, 0.56), -0.44 + cos(t * 0.07) * 0.10);
@@ -327,10 +309,10 @@ half4 main(float2 fragCoord) {
         float d2 = sdRoundBox2(q2, float2(0.16, 0.16), 0.055);
         float d3 = sdRoundBox2(q3, float2(0.17, 0.17), 0.058);
         float d4 = sdRoundBox2(q4, float2(0.15, 0.15), 0.052);
-        figure = shadeGlassVolume(d1, normalize(q1 + float2(0.0001)), clamp(length(q1) / 0.22, 0.0, 1.0), q1.y / 0.055, t * speed + 0.8, cSec, cPrim, cHi, Lkey, Lrim, rgbStr * 0.9, isDark)
-               + shadeGlassVolume(d2, normalize(q2 + float2(0.0001)), clamp(length(q2) / 0.20, 0.0, 1.0), q2.x / 0.052, -t * speed + 1.6, cPrim, cSec, cHi, Lrim, Lkey, rgbStr * 0.9, isDark)
-               + shadeGlassVolume(d3, normalize(q3 + float2(0.0001)), clamp(length(q3) / 0.21, 0.0, 1.0), q3.y / 0.052, t * speed + 2.5, cSec, cPrim, cHi, Lkey, Lrim, rgbStr * 0.85, isDark)
-               + shadeGlassVolume(d4, normalize(q4 + float2(0.0001)), clamp(length(q4) / 0.19, 0.0, 1.0), q4.x / 0.048, -t * speed + 3.4, cPrim, cSec, cHi, Lrim, Lkey, rgbStr * 0.85, isDark)
+        figure = shadeGlassVolume(d1, normalize(q1 + float2(0.0001)), clamp(length(q1) / 0.22, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark)
+               + shadeGlassVolume(d2, normalize(q2 + float2(0.0001)), clamp(length(q2) / 0.20, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark)
+               + shadeGlassVolume(d3, normalize(q3 + float2(0.0001)), clamp(length(q3) / 0.21, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark)
+               + shadeGlassVolume(d4, normalize(q4 + float2(0.0001)), clamp(length(q4) / 0.19, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark)
                + hero;
         float dMin = min(min(d, min(d1, d2)), min(d3, d4));
         solidMask = 1.0 - smoothstep(-0.006, 0.009, dMin);
@@ -348,11 +330,11 @@ half4 main(float2 fragCoord) {
         float d3 = sdCapsule2(q, c3 + float2(-0.22, 0.0), c3 + float2(0.22, 0.0), 0.088);
         float d4 = sdCapsule2(q, c4 + float2(-0.24, 0.0), c4 + float2(0.24, 0.0), 0.090);
         float d5 = sdCapsule2(q, c5 + float2(-0.18, 0.0), c5 + float2(0.18, 0.0), 0.074);
-        figure = shadeGlassVolume(d3, float2(0.0, sign(q.y - c3.y)), clamp(abs(q.y - c3.y) / 0.088, 0.0, 1.0), (q.y - c3.y) / 0.040, q.x * 0.9 + t * speed + 1.4, cSec, cPrim, cHi, Lkey, Lrim, rgbStr * 0.9, isDark)
-               + shadeGlassVolume(d4, float2(0.0, sign(q.y - c4.y)), clamp(abs(q.y - c4.y) / 0.090, 0.0, 1.0), (q.y - c4.y) / 0.042, -q.x * 0.9 + t * speed + 2.3, cPrim, cSec, cHi, Lrim, Lkey, rgbStr * 0.9, isDark)
-               + shadeGlassVolume(d5, float2(0.0, sign(q.y - c5.y)), clamp(abs(q.y - c5.y) / 0.074, 0.0, 1.0), (q.y - c5.y) / 0.036, q.x * 1.1 - t * speed + 3.0, cSec, cPrim, cHi, Lkey, Lrim, rgbStr * 0.85, isDark)
-               + shadeGlassVolume(d2, float2(0.0, sign(q.y - c2.y)), clamp(abs(q.y - c2.y) / 0.094, 0.0, 1.0), (q.y - c2.y - 0.022 * sin(q.x * 8.5 + t * 0.8)) / 0.042, -q.x * 1.1 + t * speed * 1.1 + 0.5, cSec, cPrim, cHi, Lrim, Lkey, rgbStr, isDark) * 0.92
-               + shadeGlassVolume(d1, float2(0.0, sign(q.y - c1.y)), clamp(abs(q.y - c1.y) / 0.112, 0.0, 1.0), (q.y - c1.y + 0.024 * sin(q.x * 7.5 - t * 0.7)) / 0.048, q.x * 1.0 + t * speed, cPrim, cSec, cHi, Lkey, Lrim, rgbStr, isDark);
+        figure = shadeGlassVolume(d3, float2(0.0, sign(q.y - c3.y)), clamp(abs(q.y - c3.y) / 0.088, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark)
+               + shadeGlassVolume(d4, float2(0.0, sign(q.y - c4.y)), clamp(abs(q.y - c4.y) / 0.090, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark)
+               + shadeGlassVolume(d5, float2(0.0, sign(q.y - c5.y)), clamp(abs(q.y - c5.y) / 0.074, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark)
+               + shadeGlassVolume(d2, float2(0.0, sign(q.y - c2.y)), clamp(abs(q.y - c2.y) / 0.094, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark) * 0.92
+               + shadeGlassVolume(d1, float2(0.0, sign(q.y - c1.y)), clamp(abs(q.y - c1.y) / 0.112, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark);
         float dMin = min(min(min(d1, d2), min(d3, d4)), d5);
         solidMask = 1.0 - smoothstep(-0.006, 0.009, dMin);
         ao = clamp(exp(-max(dMin, 0.0) * 13.0) * 0.14 * amp, 0.0, 0.22);
@@ -367,10 +349,10 @@ half4 main(float2 fragCoord) {
         float d2 = abs(w2) - 0.068;
         float d3 = abs(w3) - 0.056;
         float d4 = abs(w4) - 0.052;
-        figure = shadeGlassVolume(d3, float2(0.0, sign(w3)), clamp(abs(w3) / 0.056, 0.0, 1.0), w3 / 0.028, q.x * 0.42 - t * speed * 0.7 + 1.8, cSec, cPrim, cHi, Lkey, Lrim, rgbStr * 0.85, isDark) * 0.80
-               + shadeGlassVolume(d4, float2(0.0, sign(w4)), clamp(abs(w4) / 0.052, 0.0, 1.0), w4 / 0.026, -q.x * 0.45 + t * speed * 0.75 + 2.6, cPrim, cSec, cHi, Lrim, Lkey, rgbStr * 0.85, isDark) * 0.78
-               + shadeGlassVolume(d2, float2(0.0, sign(w2)), clamp(abs(w2) / 0.068, 0.0, 1.0), w2 / 0.032, -q.x * 0.55 + t * speed * 0.9 + 0.45, cSec, cPrim, cHi, Lrim, Lkey, rgbStr, isDark) * 0.88
-               + shadeGlassVolume(d1, float2(0.0, sign(w1)), clamp(abs(w1) / 0.092, 0.0, 1.0), w1 / 0.038, q.x * 0.50 + t * speed * 0.8, cPrim, cSec, cHi, Lkey, Lrim, rgbStr, isDark);
+        figure = shadeGlassVolume(d3, float2(0.0, sign(w3)), clamp(abs(w3) / 0.056, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark) * 0.80
+               + shadeGlassVolume(d4, float2(0.0, sign(w4)), clamp(abs(w4) / 0.052, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark) * 0.78
+               + shadeGlassVolume(d2, float2(0.0, sign(w2)), clamp(abs(w2) / 0.068, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark) * 0.88
+               + shadeGlassVolume(d1, float2(0.0, sign(w1)), clamp(abs(w1) / 0.092, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark);
         float dMin = min(min(d1, d2), min(d3, d4));
         solidMask = 1.0 - smoothstep(-0.008, 0.012, dMin);
         ao = clamp(exp(-max(dMin, 0.0) * 14.0) * 0.12 * amp, 0.0, 0.20);
@@ -379,7 +361,7 @@ half4 main(float2 fragCoord) {
         float2 q = rot2(p, sin(t * 0.09) * 0.14 + 0.08 * connM);
         float d = sdDiamond2(q, 0.34, 0.075);
         float2 fNorm = normalize(float2(mix(-0.75, 0.75, smoothstep(-0.01, 0.01, q.x)), q.y * 0.85) + float2(0.0001));
-        float3 hero = shadeGlassVolume(d, fNorm, clamp(length(q) / 0.42, 0.0, 1.0), (q.x * 0.7 + q.y * 0.5 - 0.18 * sin(t * 0.22)) / 0.092, (q.x - q.y) * 0.8 + t * speed * 0.9, cPrim, cSec, cHi, Lkey, Lrim, rgbStr, isDark)
+        float3 hero = shadeGlassVolume(d, fNorm, clamp(length(q) / 0.42, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark)
                     + cHi * exp(-abs(q.x) * 32.0) * (1.0 - smoothstep(-0.004, 0.004, d)) * (isDark > 0.5 ? 0.22 : 0.18);
         float2 q1 = rot2(p - float2(-0.34, -0.56), -0.32);
         float2 q2 = rot2(p - float2(0.36, -0.50), 0.38);
@@ -389,15 +371,19 @@ half4 main(float2 fragCoord) {
         float d2 = sdDiamond2(q2, 0.18, 0.044);
         float d3 = sdDiamond2(q3, 0.19, 0.045);
         float d4 = sdDiamond2(q4, 0.16, 0.04);
-        figure = shadeGlassVolume(d1, normalize(float2(mix(-0.7, 0.7, smoothstep(-0.01, 0.01, q1.x)), q1.y * 0.8)), clamp(length(q1) / 0.25, 0.0, 1.0), q1.y / 0.06, t * speed + 0.9, cSec, cPrim, cHi, Lkey, Lrim, rgbStr * 0.9, isDark)
-               + shadeGlassVolume(d2, normalize(float2(mix(-0.7, 0.7, smoothstep(-0.01, 0.01, q2.x)), q2.y * 0.8)), clamp(length(q2) / 0.22, 0.0, 1.0), q2.x / 0.06, -t * speed + 1.8, cPrim, cSec, cHi, Lrim, Lkey, rgbStr * 0.9, isDark)
-               + shadeGlassVolume(d3, normalize(float2(mix(-0.7, 0.7, smoothstep(-0.01, 0.01, q3.x)), q3.y * 0.8)), clamp(length(q3) / 0.24, 0.0, 1.0), q3.y / 0.058, t * speed + 2.6, cSec, cPrim, cHi, Lkey, Lrim, rgbStr * 0.85, isDark)
-               + shadeGlassVolume(d4, normalize(float2(mix(-0.7, 0.7, smoothstep(-0.01, 0.01, q4.x)), q4.y * 0.8)), clamp(length(q4) / 0.20, 0.0, 1.0), q4.x / 0.052, -t * speed + 3.5, cPrim, cSec, cHi, Lrim, Lkey, rgbStr * 0.85, isDark)
+        figure = shadeGlassVolume(d1, normalize(float2(mix(-0.7, 0.7, smoothstep(-0.01, 0.01, q1.x)), q1.y * 0.8)), clamp(length(q1) / 0.25, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark)
+               + shadeGlassVolume(d2, normalize(float2(mix(-0.7, 0.7, smoothstep(-0.01, 0.01, q2.x)), q2.y * 0.8)), clamp(length(q2) / 0.22, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark)
+               + shadeGlassVolume(d3, normalize(float2(mix(-0.7, 0.7, smoothstep(-0.01, 0.01, q3.x)), q3.y * 0.8)), clamp(length(q3) / 0.24, 0.0, 1.0), cSec, cPrim, cHi, Lkey, Lrim, isDark)
+               + shadeGlassVolume(d4, normalize(float2(mix(-0.7, 0.7, smoothstep(-0.01, 0.01, q4.x)), q4.y * 0.8)), clamp(length(q4) / 0.20, 0.0, 1.0), cPrim, cSec, cHi, Lkey, Lrim, isDark)
                + hero;
         float dMin = min(min(d, min(d1, d2)), min(d3, d4));
         solidMask = 1.0 - smoothstep(-0.006, 0.009, dMin);
         ao = clamp(exp(-max(dMin, 0.0) * 12.0) * 0.16 * amp, 0.0, 0.24);
     }
+
+    figure *= shapeFade;
+    solidMask *= shapeFade;
+    ao *= shapeFade;
 
     if (isDark > 0.5) {
         col += figure * amp;

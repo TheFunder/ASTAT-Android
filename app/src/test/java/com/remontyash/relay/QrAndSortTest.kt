@@ -36,9 +36,10 @@ class QrAndSortTest {
               "schemaVersion": 1,
               "settings": {
                 "proxyChains": [{"id":"c1","name":"Old","entryNodeId":"a","exitNodeId":"b"}],
+                "rgbRibbonStrength": 77,
                 "darkMode": true
               },
-              "subscriptions": [],
+              "subscriptions": [{"id":"s1","name":"Sub","url":"https://example.com/sub"}],
               "nodes": []
             }
         """.trimIndent()
@@ -46,6 +47,7 @@ class QrAndSortTest {
         val loaded = parser.decodeFromString(StoredRelayState.serializer(), legacyJson)
         assertEquals(ServerSortMode.DEFAULT.id, loaded.settings.serverSortMode)
         assertEquals(BackdropShape.RINGS, loaded.settings.backdropShape)
-        assertEquals(45, loaded.settings.rgbRibbonStrength)
+        assertEquals(true, loaded.settings.autoUpdateSubscriptions)
+        assertEquals(0L, loaded.subscriptions.first().lastUpdatedEpochMs)
     }
 }

@@ -27,6 +27,7 @@ import com.remontyash.relay.MainActivity
 import com.remontyash.relay.R
 import com.remontyash.relay.core.CitrusConfigBuilder
 import com.remontyash.relay.core.LogSanitizer
+import com.remontyash.relay.core.TunnelProxyConfig
 import com.remontyash.relay.data.AppTrafficRow
 import com.remontyash.relay.data.ConnectionState
 import com.remontyash.relay.data.Formatters
@@ -55,7 +56,10 @@ import java.io.File
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
+import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -313,6 +317,7 @@ class RelayVpnService : VpnService() {
             connectionState = ConnectionState.Disconnected,
             tunModeActive = true,
         )
+        activeLocalProxy = null
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -471,6 +476,21 @@ class RelayVpnService : VpnService() {
                         cfg.profileDir
                     }
 
+                    val localProxy = allocateLoopbackProxy()
+                    if (localProxy != null) {
+                        val cfgFile = File(effectiveProfileDir, "config.yaml")
+                        if (cfgFile.isFile) {
+                            runCatching {
+                                val updatedYaml = CitrusConfigBuilder.injectLocalProxyIntoYaml(
+                                    yaml = cfgFile.readText(Charsets.UTF_8),
+                                    port = localProxy.port,
+                                    authEntry = "${localProxy.username}:${localProxy.password}",
+                                )
+                                cfgFile.writeText(updatedYaml, Charsets.UTF_8)
+                            }
+                        }
+                    }
+
                     CitrusEngine.loadProfileDir(effectiveProfileDir)
                     if (cfg.selectedProxyName.isNotBlank()) {
                         CitrusEngine.patchSelector("PROXY", cfg.selectedProxyName)
@@ -499,6 +519,7 @@ class RelayVpnService : VpnService() {
                             querySocketUid = ::queryUid,
                         )
                         tunActive.set(true)
+                        activeLocalProxy = localProxy
                     }
 
                     activeConfig = cfg
@@ -950,6 +971,7 @@ class RelayVpnService : VpnService() {
     }
 
     private fun teardownCoreLocked() {
+        activeLocalProxy = null
         turnNetDebounceJob?.cancel()
         turnNetDebounceJob = null
         unregisterNetworkMonitor()
@@ -1112,6 +1134,24 @@ class RelayVpnService : VpnService() {
 
         @Volatile
         private var proxyNodeMap: Map<String, String> = emptyMap()
+
+        @Volatile
+        private var activeLocalProxy: TunnelProxyConfig? = null
+
+        fun getActiveLocalProxy(): TunnelProxyConfig? = activeLocalProxy
+
+        private fun allocateLoopbackProxy(): TunnelProxyConfig? = runCatching {
+            val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val secretBytes = ByteArray(24)
+            SecureRandom().nextBytes(secretBytes)
+            val password = Base64.getUrlEncoder().withoutPadding().encodeToString(secretBytes)
+            TunnelProxyConfig(
+                host = "127.0.0.1",
+                port = port,
+                username = "astat",
+                password = password,
+            )
+        }.getOrNull()
 
         fun updateProxyNodeMap(proxyNameToNodeId: Map<String, String>) {
             proxyNodeMap = proxyNameToNodeId.toMap()

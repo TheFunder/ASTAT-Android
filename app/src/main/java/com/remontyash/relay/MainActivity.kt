@@ -16,6 +16,11 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,20 +32,26 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -62,10 +73,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.remontyash.relay.ui.theme.UnboundedFamily
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.remontyash.relay.core.AppBrand
@@ -126,6 +140,7 @@ class MainActivity : ComponentActivity() {
             val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
             val pendingVpnPerm by viewModel.pendingVpnPermission.collectAsStateWithLifecycle()
             val stateLoaded by viewModel.stateLoaded.collectAsStateWithLifecycle()
+            val bootStage by viewModel.bootStage.collectAsStateWithLifecycle()
             val pulseState by viewModel.pulseState.collectAsStateWithLifecycle()
             val settingsChanged by viewModel.settingsChangedWhileConnected.collectAsStateWithLifecycle()
             val nodeIdToProxyName by viewModel.nodeIdToProxyName.collectAsStateWithLifecycle()
@@ -282,7 +297,6 @@ class MainActivity : ComponentActivity() {
                                     saturation = stored.settings.backdropSaturation,
                                     speed = stored.settings.backdropSpeed,
                                     backdropShape = stored.settings.backdropShape,
-                                    rgbRibbonStrength = stored.settings.rgbRibbonStrength,
                                 )
 
                                 val tabOrder = remember { listOf("home", "servers", "traffic", "settings") }
@@ -387,7 +401,6 @@ class MainActivity : ComponentActivity() {
                                                 onSetFluteStrength = { viewModel.setFluteStrength(it) },
                                                 onSetBackdropPreset = { viewModel.setBackdropPreset(it) },
                                                 onSetBackdropShape = { viewModel.setBackdropShape(it) },
-                                                onSetRgbRibbonStrength = { viewModel.setRgbRibbonStrength(it) },
                                                 onSetBackdropIntensity = { viewModel.setBackdropIntensity(it) },
                                                 onSetBackdropHueShift = { viewModel.setBackdropHueShift(it) },
                                                 onSetBackdropSaturation = { viewModel.setBackdropSaturation(it) },
@@ -406,6 +419,7 @@ class MainActivity : ComponentActivity() {
                                                 onSetSendDeviceIdentity = { viewModel.setSendDeviceIdentity(it) },
                                                 onSetRejectInsecureTls = { viewModel.setRejectInsecureTls(it) },
                                                 onSetAllowInsecureHttpSubscriptions = { viewModel.setAllowInsecureHttpSubscriptions(it) },
+                                                onSetAutoUpdateSubscriptions = { viewModel.setAutoUpdateSubscriptions(it) },
                                                 onSetAdblockEnabled = { viewModel.setAdblockEnabled(it) },
                                                 onSetDnsPreset = { viewModel.setDnsPreset(it) },
                                                 onSetCustomDnsUrl = { viewModel.setCustomDnsUrl(it) },
@@ -569,6 +583,14 @@ class MainActivity : ComponentActivity() {
 
                     val updateState by AppUpdater.state.collectAsStateWithLifecycle()
                     UpdateDialog(updateState)
+
+                    AnimatedVisibility(
+                        visible = !stateLoaded,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(240)),
+                    ) {
+                        AstatLoadingScreen(stageText = bootStage)
+                    }
                 }
             }
         }
@@ -577,12 +599,84 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         RelayVpnService.setUiForeground(true)
+        viewModel.onAppResume()
         AppUpdater.checkOnLaunch(applicationContext)
     }
 
     override fun onStop() {
+        viewModel.onAppPause()
         RelayVpnService.setUiForeground(false)
         super.onStop()
+    }
+}
+
+@Composable
+private fun AstatLoadingScreen(stageText: String) {
+    val pulseTransition = rememberInfiniteTransition(label = "astat_boot_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "boot_alpha",
+    )
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 0.90f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "boot_scale",
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF07090F)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.padding(24.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .graphicsLayer {
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                        alpha = pulseAlpha
+                    }
+                    .clip(CircleShape)
+                    .background(Color(0xFF38BDF8).copy(alpha = 0.14f))
+                    .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.55f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF38BDF8)),
+                )
+            }
+            Text(
+                text = "astat^core",
+                fontFamily = UnboundedFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 22.sp,
+                color = Color(0xFFF1F5F9),
+            )
+            Text(
+                text = stageText,
+                fontFamily = GolosFamily,
+                fontWeight = FontWeight.Normal,
+                fontSize = 13.sp,
+                color = Color(0xFF94A3B8),
+            )
+        }
     }
 }
 

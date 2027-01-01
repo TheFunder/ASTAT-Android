@@ -196,6 +196,7 @@ data class Subscription(
     val totalBytes: Long? = null,
     val expireTs: Long? = null,
     val webPageUrl: String? = null,
+    val lastUpdatedEpochMs: Long = 0L,
 )
 
 @Serializable
@@ -239,7 +240,7 @@ data class AppSettings(
     val useMrsRules: Boolean = true,
     val serverSortMode: String = ServerSortMode.DEFAULT.id,
     val backdropShape: BackdropShape = BackdropShape.RINGS,
-    val rgbRibbonStrength: Int = 45,
+    val autoUpdateSubscriptions: Boolean = true,
 )
 
 @Serializable

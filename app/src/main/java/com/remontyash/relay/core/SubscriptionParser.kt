@@ -22,6 +22,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
+import okhttp3.Credentials
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -30,6 +31,8 @@ import okhttp3.Response
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URLDecoder
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
@@ -43,6 +46,13 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+
+data class TunnelProxyConfig(
+    val host: String = "127.0.0.1",
+    val port: Int,
+    val username: String,
+    val password: String,
+)
 
 data class SubscriptionFetchResult(
     val nodes: List<ServerNode>,
@@ -66,6 +76,22 @@ object SubscriptionParser {
     private const val MAX_YAML_LIST_ITEMS = 64
     private const val MAX_QUERY_PARAMS = 64
     private const val MAX_QUERY_VALUE_LEN = 2048
+    const val DEFAULT_UPDATE_INTERVAL_HOURS = 6
+    const val MIN_UPDATE_INTERVAL_HOURS = 1
+    const val MAX_UPDATE_INTERVAL_HOURS = 24
+
+    fun effectiveUpdateIntervalHours(serverHours: Int?): Int =
+        (serverHours ?: DEFAULT_UPDATE_INTERVAL_HOURS).coerceIn(MIN_UPDATE_INTERVAL_HOURS, MAX_UPDATE_INTERVAL_HOURS)
+
+    fun isSubscriptionDueForUpdate(
+        lastUpdatedEpochMs: Long,
+        serverIntervalHours: Int?,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (lastUpdatedEpochMs <= 0L) return true
+        val intervalMs = effectiveUpdateIntervalHours(serverIntervalHours).toLong() * 3_600_000L
+        return (nowEpochMs - lastUpdatedEpochMs) >= intervalMs
+    }
 
     private val WEAK_SS_CIPHERS = setOf(
         "none", "plain", "rc4", "rc4-md5", "rc4-md5-6",
@@ -300,6 +326,33 @@ object SubscriptionParser {
             .build()
     }
 
+    internal fun buildClientForProxy(tunnelProxy: TunnelProxyConfig?): OkHttpClient {
+        if (tunnelProxy == null || tunnelProxy.port !in 1..65535) return httpClient
+        val loopbackHost = "127.0.0.1"
+        val loopbackOnlyDns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                if (hostname == loopbackHost) {
+                    return listOf(InetAddress.getByName(loopbackHost))
+                }
+                throw UnknownHostException("Direct DNS bypassed when using VPN tunnel proxy")
+            }
+        }
+        return httpClient.newBuilder()
+            .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(loopbackHost, tunnelProxy.port)))
+            .dns(loopbackOnlyDns)
+            .proxyAuthenticator { _, response ->
+                if (response.request.header("Proxy-Authorization") != null) {
+                    null
+                } else {
+                    val credential = Credentials.basic(tunnelProxy.username, tunnelProxy.password)
+                    response.request.newBuilder()
+                        .header("Proxy-Authorization", credential)
+                        .build()
+                }
+            }
+            .build()
+    }
+
     private data class DeviceIdentity(
         val hwid: String,
         val os: String,
@@ -353,6 +406,7 @@ object SubscriptionParser {
         sendMikanHeaders: Boolean,
         allowInsecureHttp: Boolean,
         callRef: AtomicReference<Call?>?,
+        client: OkHttpClient,
     ): Response {
         val initialParsed = initialUrl.toHttpUrlOrNull()
             ?: error("Некорректная ссылка подписки")
@@ -394,7 +448,7 @@ object SubscriptionParser {
                     .header("X-Mikan-Features", "groups, conn")
                     .header("x-app-version", AppBrand.RELEASE_VERSION)
             }
-            val call = httpClient.newCall(builder.build())
+            val call = client.newCall(builder.build())
             callRef?.set(call)
             val resp = call.execute()
             if (resp.code in listOf(301, 302, 303, 307, 308)) {
@@ -417,6 +471,7 @@ object SubscriptionParser {
         sendDeviceIdentity: Boolean = false,
         allowInsecureHttp: Boolean = false,
         callRef: AtomicReference<Call?>? = null,
+        tunnelProxy: TunnelProxyConfig? = null,
     ): Result<SubscriptionFetchResult> {
         val cleanUrl = url.trim()
         val isHttp = cleanUrl.startsWith("http://", ignoreCase = true)
@@ -444,11 +499,12 @@ object SubscriptionParser {
             AppBrand.userAgent(AppBrand.RELEASE_VERSION) to false,
         )
 
+        val client = buildClientForProxy(tunnelProxy)
         var lastError = "Не удалось загрузить подписку"
         for ((ua, sendMikanHeaders) in attempts) {
             var shouldRetryFallbackUa = false
             try {
-                executeSubscriptionGet(cleanUrl, ua, device, sendMikanHeaders, allowInsecureHttp, callRef).use { resp ->
+                executeSubscriptionGet(cleanUrl, ua, device, sendMikanHeaders, allowInsecureHttp, callRef, client).use { resp ->
                     if (!resp.isSuccessful) {
                         lastError = "Сервер подписки вернул HTTP ${resp.code}"
                         // Retry with fallback UA only when server rejects the UA/auth/format,

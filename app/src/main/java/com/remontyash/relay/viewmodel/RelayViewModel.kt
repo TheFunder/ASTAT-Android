@@ -55,6 +55,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -93,6 +94,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _stateLoaded = MutableStateFlow(false)
     val stateLoaded: StateFlow<Boolean> = _stateLoaded.asStateFlow()
+
+    private val _bootStage = MutableStateFlow("Загрузка профилей…")
+    val bootStage: StateFlow<String> = _bootStage.asStateFlow()
 
     val runtimeState: StateFlow<RelayRuntimeState> = RelayVpnService.runtimeState
     val connectionState: StateFlow<ConnectionState> = RelayVpnService.runtimeState
@@ -159,6 +163,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pingJob: Job? = null
     private var refreshAllJob: Job? = null
+    private var autoUpdateLoopJob: Job? = null
     private var geoJob: Job? = null
     private var pulseJob: Job? = null
     private var leakAuditJob: Job? = null
@@ -177,6 +182,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            _bootStage.value = "Загрузка профилей…"
             _detectedPerfTier.value = DevicePerfDetector.detect(getApplication())
             val loaded = repo.loadState()
             _storedState.value = loaded
@@ -185,12 +191,17 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 RelayVpnService.updateProxyNodeMap(persistedProxyMap)
                 _nodeIdToProxyName.value = persistedProxyMap.entries.associate { (name, id) -> id to name }
             }
+            _bootStage.value = "Подготовка ядра…"
             _stateLoaded.value = true
             GeoDatabaseManager.ensureBundledGeoDatabases(getApplication())
             _geoStatus.value = GeoDatabaseManager.getStatus(getApplication())
             RemontyashApp.coreReady.await()
             cachedCoreVersion = runCatching { CitrusEngine.coreVersion() }
                 .getOrNull()?.takeIf { it.isNotBlank() } ?: "Citrus"
+            _bootStage.value = "Готово"
+            if (loaded.settings.autoUpdateSubscriptions) {
+                checkAutoUpdateSubscriptions()
+            }
             loadInstalledApps()
         }
 
@@ -220,6 +231,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        autoUpdateLoopJob?.cancel()
+        autoUpdateLoopJob = null
         refreshAllJob?.cancel()
         refreshAllJob = null
         activeSubJobs.values.forEach { it.cancel() }
@@ -361,9 +374,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     fun setBackdropShape(shape: BackdropShape) = updateSettings {
         it.copy(backdropShape = shape)
     }
-    fun setRgbRibbonStrength(strength: Int) = updateSettings(debounced = true) {
-        it.copy(rgbRibbonStrength = strength.coerceIn(0, 100))
-    }
     fun setServerSortMode(mode: ServerSortMode) = updateSettings {
         it.copy(serverSortMode = mode.id)
     }
@@ -374,7 +384,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             backdropSaturation = 105,
             backdropSpeed = 100,
             fluteStrength = 88,
-            rgbRibbonStrength = 45,
         )
     }
     fun setHapticsEnabled(enabled: Boolean) = updateSettings { it.copy(hapticsEnabled = enabled) }
@@ -557,6 +566,49 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     fun setAllowInsecureHttpSubscriptions(enabled: Boolean) = updateSettings {
         it.copy(allowInsecureHttpSubscriptions = enabled)
     }
+    fun setAutoUpdateSubscriptions(enabled: Boolean) = updateSettings {
+        it.copy(autoUpdateSubscriptions = enabled)
+    }
+
+    fun onAppResume() {
+        if (autoUpdateLoopJob?.isActive == true) return
+        autoUpdateLoopJob = viewModelScope.launch {
+            while (!_stateLoaded.value) {
+                delay(150L)
+            }
+            while (true) {
+                checkAutoUpdateSubscriptions()
+                delay(AUTO_UPDATE_CHECK_INTERVAL_MS)
+            }
+        }
+    }
+
+    fun onAppPause() {
+        autoUpdateLoopJob?.cancel()
+        autoUpdateLoopJob = null
+    }
+
+    fun checkAutoUpdateSubscriptions(nowEpochMs: Long = System.currentTimeMillis()) {
+        if (!_stateLoaded.value) return
+        val snapshot = _storedState.value
+        if (!snapshot.settings.autoUpdateSubscriptions) return
+        val due = snapshot.subscriptions.filter { sub ->
+            SubscriptionParser.isSubscriptionDueForUpdate(
+                lastUpdatedEpochMs = sub.lastUpdatedEpochMs,
+                serverIntervalHours = sub.updateIntervalHours,
+                nowEpochMs = nowEpochMs,
+            )
+        }
+        if (due.isEmpty()) return
+        refreshAllSubscriptions(onlySubIds = due.mapTo(HashSet()) { it.id }, silent = true)
+    }
+
+    private fun activeTunnelProxyConfig() =
+        if (runtimeState.value.connectionState == ConnectionState.Connected) {
+            RelayVpnService.getActiveLocalProxy()
+        } else {
+            null
+        }
 
     fun setIpv6Enabled(enabled: Boolean) = updateTunnelSetting { it.copy(ipv6Enabled = enabled) }
     fun setBypassLan(enabled: Boolean) = updateTunnelSetting { it.copy(bypassLan = enabled) }
@@ -761,11 +813,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val callRef = AtomicReference<Call?>(null)
         activeSubCalls[subId] = callRef
         beginSubUpdate()
-        val job = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val currentJob = coroutineContext[Job]
             try {
                 val sendIdentity = _storedState.value.settings.sendDeviceIdentity
                 val allowHttp = _storedState.value.settings.allowInsecureHttpSubscriptions
+                val tunnelProxy = activeTunnelProxyConfig()
                 val result = withContext(Dispatchers.IO) {
                     SubscriptionParser.fetchSubscription(
                         url = sub.url,
@@ -774,6 +827,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         sendDeviceIdentity = sendIdentity,
                         allowInsecureHttp = allowHttp,
                         callRef = callRef,
+                        tunnelProxy = tunnelProxy,
                     )
                 }
                 result.onSuccess { res ->
@@ -800,6 +854,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         totalBytes = res.totalBytes,
                         expireTs = res.expireTs,
                         webPageUrl = res.webPageUrl,
+                        lastUpdatedEpochMs = System.currentTimeMillis(),
                     )
                     val newNodes = SubscriptionParser.scopeNodesToSubscription(
                         nodes = res.nodes,
@@ -835,20 +890,30 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         activeSubJobs[subId] = job
+        job.start()
     }
 
-    fun refreshAllSubscriptions() {
-        val subs = _storedState.value.subscriptions
+    fun refreshAllSubscriptions(
+        onlySubIds: Set<String>? = null,
+        silent: Boolean = false,
+    ) {
+        val subs = _storedState.value.subscriptions.let { all ->
+            if (onlySubIds == null) all else all.filter { it.id in onlySubIds }
+        }
         if (subs.isEmpty()) return
         refreshAllJob?.cancel()
         beginSubUpdate()
-        refreshAllJob = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val currentJob = coroutineContext[Job]
             try {
                 for (sub in subs) {
                     if (_storedState.value.subscriptions.none { it.id == sub.id }) continue
+                    // Cancel any conflicting concurrent single refresh for the same subscription.
+                    activeSubJobs.remove(sub.id)?.cancel()
+                    activeSubCalls.remove(sub.id)?.getAndSet(null)?.cancel()
                     val sendIdentity = _storedState.value.settings.sendDeviceIdentity
                     val allowHttp = _storedState.value.settings.allowInsecureHttpSubscriptions
+                    val tunnelProxy = activeTunnelProxyConfig()
                     val callRef = AtomicReference<Call?>(null)
                     activeSubCalls[sub.id] = callRef
                     val res = try {
@@ -860,6 +925,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                                 sendDeviceIdentity = sendIdentity,
                                 allowInsecureHttp = allowHttp,
                                 callRef = callRef,
+                                tunnelProxy = tunnelProxy,
                             )
                         }
                     } finally {
@@ -885,6 +951,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                             totalBytes = fetched.totalBytes,
                             expireTs = fetched.expireTs,
                             webPageUrl = fetched.webPageUrl,
+                            lastUpdatedEpochMs = System.currentTimeMillis(),
                         )
                         val newNodes = SubscriptionParser.scopeNodesToSubscription(
                             nodes = fetched.nodes,
@@ -901,6 +968,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                if (!silent && subs.size > 1) {
+                    _bannerMessage.value = "Обновление подписок завершено"
+                }
             } finally {
                 if (refreshAllJob === currentJob) {
                     refreshAllJob = null
@@ -908,6 +978,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 endSubUpdate()
             }
         }
+        refreshAllJob = job
+        job.start()
     }
 
     fun deleteSubscription(subId: String) {
@@ -1354,6 +1426,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        internal const val AUTO_UPDATE_CHECK_INTERVAL_MS = 30L * 60L * 1000L
+
         internal fun filterSafeBackupNodes(nodes: List<ServerNode>): List<ServerNode> =
             nodes.filter { node ->
                 if (node.port !in 1..65535) return@filter false

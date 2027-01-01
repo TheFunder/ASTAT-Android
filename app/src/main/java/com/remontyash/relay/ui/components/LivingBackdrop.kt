@@ -4,6 +4,9 @@ import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -44,7 +47,9 @@ import com.remontyash.relay.ui.theme.AstatMotion
 import com.remontyash.relay.ui.theme.GlassBackdropPalette
 import com.remontyash.relay.ui.theme.glassPaletteFor
 import com.remontyash.relay.ui.theme.tuneBackdropPalette
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -109,7 +114,6 @@ fun GlassSculptureBackdrop(
     opticalV2: Boolean = false,
     connecting: Boolean = false,
     backdropShape: BackdropShape = BackdropShape.RINGS,
-    rgbRibbonStrength: Int = 45,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current
@@ -137,11 +141,23 @@ fun GlassSculptureBackdrop(
     val connectingBlend by animateFloatAsState(if (connecting) 1f else 0f, tween(760), label = "gb_connecting")
     val darkBlend by animateFloatAsState(if (dark) 1f else 0f, AstatMotion.themeMorph(), label = "gb_dark")
     val shapeSeed by animateFloatAsState(targetPalette.shapeSeed, AstatMotion.themeMorph(), label = "gb_seed")
-    val rgbRibbonBlend by animateFloatAsState(
-        targetValue = (rgbRibbonStrength.coerceIn(0, 100) / 100f),
-        animationSpec = tween(220),
-        label = "gb_rgb",
-    )
+    var displayedShape by remember { mutableStateOf(backdropShape) }
+    val shapeFade = remember { Animatable(1f) }
+    val shapeTwist = remember { Animatable(0f) }
+    LaunchedEffect(backdropShape) {
+        if (backdropShape == displayedShape) return@LaunchedEffect
+        coroutineScope {
+            launch { shapeFade.animateTo(0f, tween(220, easing = FastOutLinearInEasing)) }
+            launch { shapeTwist.animateTo(0.22f, tween(220, easing = FastOutLinearInEasing)) }
+        }
+        displayedShape = backdropShape
+        shapeTwist.snapTo(-0.22f)
+        coroutineScope {
+            launch { shapeFade.animateTo(1f, tween(240, easing = LinearOutSlowInEasing)) }
+            launch { shapeTwist.animateTo(0f, tween(240, easing = LinearOutSlowInEasing)) }
+        }
+    }
+    val shapeScale = 0.93f + 0.07f * shapeFade.value
     val intensityBlend by animateFloatAsState(
         targetValue = (intensity.coerceIn(35, 100) / 100f),
         animationSpec = tween(220),
@@ -265,8 +281,10 @@ fun GlassSculptureBackdrop(
                     opticalV2 = opticalV2,
                     intensityBlend = intensityBlend,
                     shapeSeed = shapeSeed,
-                    shapeId = backdropShape.shaderIndex,
-                    rgbRibbon = rgbRibbonBlend,
+                    shapeId = displayedShape.shaderIndex,
+                    shapeFade = shapeFade.value,
+                    shapeScale = shapeScale,
+                    shapeTwist = shapeTwist.value,
                     timeSec = t,
                     rippleProgress = rp,
                     rippleOrigin = if (srcScale < 0.99f) rippleOrigin * srcScale else rippleOrigin,
@@ -354,7 +372,9 @@ private fun DrawScope.drawAgslSculpture(
     intensityBlend: Float,
     shapeSeed: Float,
     shapeId: Float,
-    rgbRibbon: Float,
+    shapeFade: Float,
+    shapeScale: Float,
+    shapeTwist: Float,
     timeSec: Float,
     rippleProgress: Float,
     rippleOrigin: Offset,
@@ -370,7 +390,9 @@ private fun DrawScope.drawAgslSculpture(
     if (opticalV2) {
         shader.setFloatUniform("uConnecting", connectingBlend)
         shader.setFloatUniform("uShapeId", shapeId)
-        shader.setFloatUniform("uRgbRibbon", rgbRibbon)
+        shader.setFloatUniform("uShapeFade", shapeFade)
+        shader.setFloatUniform("uShapeScale", shapeScale)
+        shader.setFloatUniform("uShapeTwist", shapeTwist)
     }
     shader.setFloatUniform("uDark", darkBlend)
     shader.setFloatUniform("uIntensity", intensityBlend)

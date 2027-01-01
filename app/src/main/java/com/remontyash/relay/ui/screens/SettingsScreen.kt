@@ -197,7 +197,6 @@ fun SettingsScreen(
     onSetFluteStrength: (Int) -> Unit = {},
     onSetBackdropPreset: (BackdropPreset) -> Unit,
     onSetBackdropShape: (BackdropShape) -> Unit = {},
-    onSetRgbRibbonStrength: (Int) -> Unit = {},
     onSetBackdropIntensity: (Int) -> Unit,
     onSetBackdropHueShift: (Int) -> Unit,
     onSetBackdropSaturation: (Int) -> Unit,
@@ -216,6 +215,7 @@ fun SettingsScreen(
     onSetSendDeviceIdentity: (Boolean) -> Unit = {},
     onSetRejectInsecureTls: (Boolean) -> Unit = {},
     onSetAllowInsecureHttpSubscriptions: (Boolean) -> Unit = {},
+    onSetAutoUpdateSubscriptions: (Boolean) -> Unit = {},
     onSetAdblockEnabled: (Boolean) -> Unit = {},
     onSetDnsPreset: (String) -> Unit = {},
     onSetCustomDnsUrl: (String) -> Unit = {},
@@ -431,8 +431,7 @@ fun SettingsScreen(
                                     s.backdropSaturation != 105 ||
                                     s.backdropHueShift != 0 ||
                                     s.backdropSpeed != 100 ||
-                                    s.fluteStrength != 88 ||
-                                    s.rgbRibbonStrength != 45
+                                    s.fluteStrength != 88
 
                                 FrostedNested(radius = 16.dp, contentPadding = PaddingValues(12.dp)) {
                                     Row(
@@ -458,19 +457,6 @@ fun SettingsScreen(
                                     Spacer(Modifier.height(8.dp))
 
                                     if (s.opticalUiEnabled) {
-                                        TuningSliderRow(
-                                            label = "RGB-лента внутри",
-                                            valueText = if (s.rgbRibbonStrength == 0) "Выкл" else "${s.rgbRibbonStrength}%",
-                                            value = s.rgbRibbonStrength.toFloat(),
-                                            valueRange = 0f..100f,
-                                            onValueChange = { next ->
-                                                val rounded = next.roundToInt()
-                                                if (rounded != s.rgbRibbonStrength) {
-                                                    if (rounded % 5 == 0) haptics.sliderStep(view)
-                                                    onSetRgbRibbonStrength(rounded)
-                                                }
-                                            },
-                                        )
                                         TuningSliderRow(
                                             label = "Рифление стекла",
                                             valueText = "${s.fluteStrength}%",
@@ -679,6 +665,13 @@ fun SettingsScreen(
                                     subtitle = "Отклонять серверы с отключённой проверкой сертификата",
                                     checked = s.rejectInsecureTls,
                                     onCheckedChange = onSetRejectInsecureTls,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                SettingToggleRow(
+                                    title = "Автообновление подписок",
+                                    subtitle = "Раз в 6 ч (или по интервалу сервера, 1–24 ч). При активном VPN обновляется через туннель",
+                                    checked = s.autoUpdateSubscriptions,
+                                    onCheckedChange = onSetAutoUpdateSubscriptions,
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 SettingToggleRow(
