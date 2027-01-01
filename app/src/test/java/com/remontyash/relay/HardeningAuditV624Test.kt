@@ -49,7 +49,7 @@ class HardeningAuditV624Test {
 
     @Test
     fun versionConstantMatchesCurrentRelease() {
-        assertEquals("6.3.0", AppBrand.RELEASE_VERSION)
+        assertEquals("6.3.1", AppBrand.RELEASE_VERSION)
     }
 
     // --- AND-H1: Fail-closed state persistence ---

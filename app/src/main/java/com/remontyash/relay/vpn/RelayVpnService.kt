@@ -477,6 +477,7 @@ class RelayVpnService : VpnService() {
                     }
 
                     val localProxy = allocateLoopbackProxy()
+                    var localProxyInjected = false
                     if (localProxy != null) {
                         val cfgFile = File(effectiveProfileDir, "config.yaml")
                         if (cfgFile.isFile) {
@@ -487,6 +488,9 @@ class RelayVpnService : VpnService() {
                                     authEntry = "${localProxy.username}:${localProxy.password}",
                                 )
                                 cfgFile.writeText(updatedYaml, Charsets.UTF_8)
+                                localProxyInjected = true
+                            }.onFailure { err ->
+                                appendLog("WARN", "Не удалось включить локальный прокси для подписок: ${err.message}")
                             }
                         }
                     }
@@ -519,7 +523,7 @@ class RelayVpnService : VpnService() {
                             querySocketUid = ::queryUid,
                         )
                         tunActive.set(true)
-                        activeLocalProxy = localProxy
+                        activeLocalProxy = if (localProxyInjected) localProxy else null
                     }
 
                     activeConfig = cfg

@@ -27,8 +27,8 @@ import java.net.UnknownHostException
 
 class ReleaseV630Test {
     @Test
-    fun appVersionIs630() {
-        assertEquals("6.3.0", AppBrand.RELEASE_VERSION)
+    fun appVersionIs631() {
+        assertEquals("6.3.1", AppBrand.RELEASE_VERSION)
     }
 
     @Test

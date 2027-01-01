@@ -1,11 +1,11 @@
-# ASTAT `6.3.0` для Android
+# ASTAT `6.3.1` для Android
 
 <p align="center">
   <strong>Оптический Relay-клиент для Android с интерфейсом Liquid Glass 2.0 (AGSL) и нативным ядром Citrus</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-6.3.0%20Liquid-38BDF8?style=flat-square" alt="Version 6.3.0" />
+  <img src="https://img.shields.io/badge/Version-6.3.1%20Liquid-38BDF8?style=flat-square" alt="Version 6.3.1" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-34D399?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin%20%2B%20Compose-AGSL%20%2B%20R8-2563EB?style=flat-square" alt="Kotlin Compose AGSL" />
   <img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" alt="MIT License" />
@@ -16,11 +16,15 @@
 **ASTAT для Android** — мобильный клиент в едином оптическом стиле с [десктопной версией ASTAT](https://github.com/TheFunder/ASTAT), построенный на ядре **Citrus (`citrus-core` JNI + `sing-tun`)** и аппаратном интерфейсе **Jetpack Compose + AGSL**.
 
 > [!IMPORTANT]
-> Релиз **`6.3.0`** сохраняет `applicationId = "com.remontyash.relay"`, релизную подпись и формат хранилища (`versionCode = 60300..60303` по ABI), поэтому устанавливается поверх `6.x` без потери подписок, узлов и правил Split-Tunneling.
+> Релиз **`6.3.1`** сохраняет `applicationId = "com.remontyash.relay"`, релизную подпись и формат хранилища (`versionCode = 60301..60304` по ABI), поэтому устанавливается поверх `6.x` без потери подписок, узлов и правил Split-Tunneling.
 
 ---
 
-## Что нового в `v6.3.0`
+## Что нового в `v6.3.1`
+
+- **Надёжная активация прокси подписок внутри туннеля:** `activeLocalProxy` устанавливается только при успешной записи `mixed-port` в `config.yaml` (иначе логируется предупреждение и выполняется безопасный сброс в `null`).
+
+## Изменения `v6.3.0`
 
 - **Обновление подписок через активный VPN-туннель:** при подключённом VPN ядро Citrus поднимает локальный аутентифицированный `mixed-port` на `127.0.0.1` (`allow-lan: false`, случайный пароль на сессию), через который проходят обновления подписок без локальных DNS-утечек и с сохранением кэша при ошибках.
 - **Автообновление подписок:** включено по умолчанию (можно отключить в `Настройки → Сеть`), учитывает `profile-update-interval` (`1–24` ч, по умолчанию `6` ч), проверяется при открытии приложения и каждые 30 минут в активном состоянии.
@@ -48,10 +52,10 @@
 
 | Файл | Архитектура | `versionCode` |
 |---|---|---:|
-| `ASTAT-6.3.0-arm64-v8a-release.apk` | Современные смартфоны (ARM64) | `60303` |
-| `ASTAT-6.3.0-armeabi-v7a-release.apk` | Старые устройства (ARMv7) | `60301` |
-| `ASTAT-6.3.0-x86_64-release.apk` | Эмуляторы / x86_64 | `60302` |
-| `ASTAT-6.3.0-universal-release.apk` | Универсальный APK | `60300` |
+| `ASTAT-6.3.1-arm64-v8a-release.apk` | Современные смартфоны (ARM64) | `60304` |
+| `ASTAT-6.3.1-armeabi-v7a-release.apk` | Старые устройства (ARMv7) | `60302` |
+| `ASTAT-6.3.1-x86_64-release.apk` | Эмуляторы / x86_64 | `60303` |
+| `ASTAT-6.3.1-universal-release.apk` | Универсальный APK | `60301` |
 
 ---
 
