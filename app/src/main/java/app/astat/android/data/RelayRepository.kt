@@ -213,6 +213,21 @@ class RelayRepository(context: Context) {
         }.getOrDefault(emptyMap())
     }
 
+    /**
+     * Atomically reads, transforms, and writes `config.yaml` inside [profileDir]
+     * under [FILE_LOCK] so concurrent writers or process kills cannot truncate it.
+     */
+    fun mutateActiveProfileConfig(
+        dir: File = profileDir,
+        transform: (String) -> String,
+    ): Boolean = synchronized(FILE_LOCK) {
+        val cfgFile = File(dir, "config.yaml")
+        if (!cfgFile.isFile) return@synchronized false
+        val updated = transform(cfgFile.readText(StandardCharsets.UTF_8))
+        writeFileAtomicBytes(cfgFile, updated.toByteArray(StandardCharsets.UTF_8), backupFile = null)
+        true
+    }
+
     fun activeProfileDir(): File = profileDir
 
     fun hasUsableProfile(context: Context = appContext): Boolean {

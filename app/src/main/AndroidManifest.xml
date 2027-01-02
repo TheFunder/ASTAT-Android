@@ -50,6 +50,15 @@
             </intent-filter>
         </activity>
 
+        <activity-alias
+            android:name="com.remontyash.relay.MainActivity"
+            android:exported="true"
+            android:targetActivity="app.astat.android.MainActivity">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
+        </activity-alias>
+
         <service
             android:name=".vpn.RelayVpnService"
             android:exported="false"
@@ -63,8 +72,23 @@
                 android:value="vpn" />
         </service>
 
+        <!-- Legacy v6.3.1 Always-On VPN binding stub -->
         <service
-            android:name=".vpn.RelayTileService"
+            android:name="com.remontyash.relay.vpn.RelayVpnService"
+            android:exported="false"
+            android:foregroundServiceType="systemExempted|specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="vpn" />
+        </service>
+
+        <!-- Sole QS tile carrying QS_TILE intent-filter (preserves v6.3.1 pinned tile on ColorOS/Android) -->
+        <service
+            android:name="com.remontyash.relay.vpn.RelayTileService"
             android:description="@string/qs_tile_description"
             android:exported="true"
             android:icon="@drawable/ic_qs_relay"

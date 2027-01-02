@@ -285,9 +285,10 @@ object InUseTracker {
  * front of a subscription never block discovery of alive nodes behind them.
  */
 object HealthProbePool {
-    const val DEFAULT_WORKERS = 8
+    const val DEFAULT_WORKERS = 4
     const val DEFAULT_SILENT_RELEASE_MS = 1500L
-    const val DEFAULT_MAX_SILENT_EXTRA = 12
+    const val DEFAULT_MAX_SILENT_EXTRA = 2
+    const val MAX_TOTAL_CONCURRENT = 6
 
     suspend fun <T> run(
         items: List<T>,
@@ -299,9 +300,10 @@ object HealthProbePool {
         onResult: (String, NodeHealth) -> Unit = { _, _ -> },
         probe: suspend (T) -> NodeHealth,
     ): Map<String, NodeHealth> = coroutineScope {
-        val safeWorkers = workers.coerceIn(1, 8)
+        val safeWorkers = workers.coerceIn(1, 4)
+        val safeSilentExtra = maxSilentExtra.coerceIn(0, (MAX_TOTAL_CONCURRENT - safeWorkers).coerceAtLeast(0))
         val workerSem = Semaphore(safeWorkers)
-        val silentSem = Semaphore(maxSilentExtra.coerceAtLeast(0))
+        val silentSem = Semaphore(safeSilentExtra)
         val anyAlive = AtomicBoolean(false)
         val results = java.util.concurrent.ConcurrentHashMap<String, NodeHealth>(items.size)
         val runningSilent = AtomicInteger(0)

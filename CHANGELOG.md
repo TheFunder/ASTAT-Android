@@ -1,5 +1,20 @@
 # Changelog — ASTAT Android
 
+## [7.0.1] — 2027-01-02 «Prism» (Hotfix)
+
+### Критические исправления
+- **Непрерывность QS-плитки и Always-On VPN при обновлении с `v6.3.1`:** восстановлены тонкие стаб-классы `com.remontyash.relay.vpn.RelayTileService`, `com.remontyash.relay.vpn.RelayVpnService` и `<activity-alias android:name="com.remontyash.relay.MainActivity">` (`QS_TILE_PREFERENCES`) в манифесте. `QS_TILE` оставлен ровно на одной плитке (`com.remontyash.relay.vpn.RelayTileService`) — без дублей. Добавлена кнопка **«Добавить плитку в шторку»** (`StatusBarManager.requestAddTileService`, API 33+).
+- **Утечка FD в `TurnBridgeManager`:** `pfd.detachFd()` заменён на `ParcelFileDescriptor.fromFd(fd).use { ... }` (т.к. `fromFd()` делает `dup()`), а `nativeNotifyNetworkChange()` перенесён внутрь `nativeLock`.
+- **Изоляция `PulseEngine` и `LeakAudit` от прямого ISP IP:** HTTP/speed-замеры и проверка сервисов теперь маршрутизируются через `activeTunnelProxyConfig()`, прямой TCP-фоллбэк Telegram и прямой UDP STUN при активном HTTP-прокси туннеля отключены (добавлена явная заметка `stunNote` вместо ложной тревоги/утечки).
+- **Резкое уменьшение размера APK:** включён `jniLibs { useLegacyPackaging = true }` (`versionName = "7.0.1"`, `versionCode = 70100..70103`), в `scripts/build-citrus-webrtc.ps1` добавлен `-Wl,-z,max-page-size=16384`.
+
+### Стабильность и батарея
+- **`RelayVpnService`:** 8-секундный цикл телеметрии и обновление уведомления приостанавливаются при выключенном экране (`ACTION_SCREEN_OFF` / `ACTION_SCREEN_ON`); инъекция `mixed-port` в `config.yaml` выполняется атомарно под `RelayRepository.FILE_LOCK` (`mutateActiveProfileConfig`).
+- **`RelayViewModel`:** добавлена проверка `Connected` в `connectSelected()`, чтобы пересоздание `Activity` с `autoConnectOnLaunch=true` не перезапускало активный туннель.
+- **`AppUpdater` / `UpdateDialog`:** отключена автозагрузка крупных APK на лимитной/мобильной сети без подтверждения (`UpdateState.Available`), добавлена кнопка **«Отмена»** с немедленным прерыванием загрузки, удалён вызов `startActivity` с IO-потока (перенесён в явную кнопку **«Разрешить»**).
+- **`HealthProbePool`:** лимит одновременных рукопожатий снижен до `4–6` (`DEFAULT_WORKERS = 4`, `DEFAULT_MAX_SILENT_EXTRA = 2`, общий потолок `6`), автопинг после импорта/обновления ограничен безлимитными сетями (`Wi-Fi`).
+- **`CitrusConfigBuilder`:** `nameserver-policy` больше не переопределяет выбранный DoH-пресет на Яндекс DoH; кламп `MTU = 1280` для Aetheria/WebRTC теперь применяется и в режиме `AUTO`.
+
 ## [7.0.0] — 2027-01-01 «Prism»
 
 ### Внутренняя де-легасификация и мост миграции v7.0.0 «Prism»

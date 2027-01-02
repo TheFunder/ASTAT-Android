@@ -510,7 +510,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             val currentJob = coroutineContext[Job]
             _leakAuditRunning.value = true
             try {
-                val res = PulseEngine.runLeakAudit(isConnected = isTunnelActive())
+                val connected = isTunnelActive()
+                val res = PulseEngine.runLeakAudit(
+                    isConnected = connected,
+                    tunnelProxy = if (connected) activeTunnelProxyConfig() else null,
+                )
                 _leakAudit.value = res
             } catch (c: CancellationException) {
                 throw c
@@ -1091,7 +1095,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (applied) {
                         _bannerMessage.value = "Подписка «${updatedSub.name}»: загружено серверов — ${res.nodes.size}"
-                        testAllDelays(targetNodeIds = newNodes.mapTo(HashSet()) { it.id })
+                        autoProbeIfUnmetered(newNodes.mapTo(HashSet()) { it.id })
                     }
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
@@ -1186,7 +1190,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                             applySubscriptionSuccess(st, sub.id, updatedSub, newNodes)
                         }
                         if (!silent) {
-                            testAllDelays(targetNodeIds = newNodes.mapTo(HashSet()) { it.id })
+                            autoProbeIfUnmetered(newNodes.mapTo(HashSet()) { it.id })
                         }
                     }.onFailure { err ->
                         if (err is CancellationException) throw err
@@ -1265,8 +1269,14 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (addedCount > 0) {
                 val ids = parsed.mapTo(HashSet()) { it.id }
-                testAllDelays(targetNodeIds = ids)
+                autoProbeIfUnmetered(ids)
             }
+        }
+    }
+
+    private fun autoProbeIfUnmetered(targetNodeIds: Set<String>) {
+        if (HealthHelper.isNetworkUnmetered(getApplication())) {
+            testAllDelays(targetNodeIds = targetNodeIds)
         }
     }
 
@@ -1413,7 +1423,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectSelected() {
         val cs = runtimeState.value.connectionState
-        if (cs == ConnectionState.Connecting || cs == ConnectionState.Disconnecting) return
+        if (!shouldStartConnectFrom(cs)) return
         val st = _storedState.value
         val selected = st.nodes.firstOrNull { it.id == st.settings.selectedServerId }
             ?: st.nodes.firstOrNull()
@@ -1597,7 +1607,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                val sample = PulseEngine.runSample("Прямой канал", isBaseline = true) { pct, step ->
+                val sample = PulseEngine.runSample(
+                    modeLabel = "Прямой канал",
+                    isBaseline = true,
+                    tunnelProxy = null,
+                ) { pct, step ->
                     _pulseState.update { it.copy(progressPct = pct, currentStep = step) }
                 }
                 _pulseState.update { cur ->
@@ -1637,6 +1651,17 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        val tunnelProxy = activeTunnelProxyConfig()
+        if (tunnelProxy == null) {
+            _pulseState.update {
+                it.copy(
+                    stage = PulseStage.ERROR,
+                    progressPct = 0,
+                    errorMessage = "Локальный прокси туннеля не активен — переподключитесь",
+                )
+            }
+            return
+        }
         pulseJob?.cancel()
         pulseJob = viewModelScope.launch {
             val modeLabel = "Туннель ASTAT"
@@ -1649,7 +1674,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                val sample = PulseEngine.runSample(modeLabel, isBaseline = false) { pct, step ->
+                val sample = PulseEngine.runSample(
+                    modeLabel = modeLabel,
+                    isBaseline = false,
+                    tunnelProxy = tunnelProxy,
+                ) { pct, step ->
                     _pulseState.update { it.copy(progressPct = pct, currentStep = step) }
                 }
                 _pulseState.update { cur ->
@@ -1716,6 +1745,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         internal const val AUTO_UPDATE_CHECK_INTERVAL_MS = 30L * 60L * 1000L
+
+        internal fun shouldStartConnectFrom(state: ConnectionState): Boolean =
+            state != ConnectionState.Connected &&
+                state != ConnectionState.Connecting &&
+                state != ConnectionState.Disconnecting
 
         internal fun filterSafeBackupNodes(nodes: List<ServerNode>): List<ServerNode> =
             nodes.filter { node ->

@@ -175,24 +175,46 @@ object PulseEngine {
             })
         }
 
+    private fun clientFor(base: OkHttpClient, tunnelProxy: TunnelProxyConfig?): OkHttpClient {
+        if (tunnelProxy == null) return base
+        return SubscriptionParser.buildClientForProxy(tunnelProxy).newBuilder()
+            .connectTimeout(base.connectTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(base.readTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+            .writeTimeout(base.writeTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+            .callTimeout(base.callTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    internal fun shouldRunDirectStun(isConnected: Boolean, tunnelProxy: TunnelProxyConfig?): Boolean =
+        !(isConnected && tunnelProxy != null)
+
     suspend fun runSample(
         modeLabel: String,
         isBaseline: Boolean,
+        tunnelProxy: TunnelProxyConfig? = null,
         onProgress: (Int, String) -> Unit,
     ): PulseSample = withContext(Dispatchers.IO) {
+        if (!isBaseline && tunnelProxy == null) {
+            throw IllegalStateException("Локальный прокси туннеля недоступен — прямой замер заблокирован для защиты IP")
+        }
+        val activeProbeClient = clientFor(probeClient, tunnelProxy)
+        val activeSpeedClient = clientFor(speedClient, tunnelProxy)
+
         onProgress(12, "Определение маршрута и провайдера...")
-        val (countryCode, isp) = detectGeoIsp()
+        val (countryCode, isp) = detectGeoIsp(activeProbeClient)
         val isRu = countryCode == "RU"
 
         onProgress(32, "Замер пинга, джиттера и потерь пакетов...")
-        val (pingMs, jitterMs, lossPct) = measurePingJitterLoss(isBaseline, isRu)
+        val (pingMs, jitterMs, lossPct) = measurePingJitterLoss(activeProbeClient, isBaseline, isRu)
 
         onProgress(56, "Замер скорости загрузки и отдачи...")
-        val downloadMbps = measureDownloadMbps(isBaseline, isRu)
-        val uploadMbps = measureUploadMbps()
+        val downloadMbps = measureDownloadMbps(activeSpeedClient, isBaseline, isRu)
+        val uploadMbps = measureUploadMbps(activeSpeedClient)
 
         onProgress(82, "Проверка доступности сервисов РФ и Global...")
-        val services = checkAllServices()
+        val services = checkAllServices(activeProbeClient, allowDirectTcpFallback = (tunnelProxy == null))
         onProgress(96, "Формирование отчёта...")
 
         PulseSample(
@@ -210,13 +232,13 @@ object PulseEngine {
         )
     }
 
-    private suspend fun detectGeoIsp(): Pair<String?, String?> {
+    private suspend fun detectGeoIsp(client: OkHttpClient): Pair<String?, String?> {
         try {
             val req = Request.Builder()
                 .url("https://ipwho.is/")
                 .header("User-Agent", AppBrand.userAgent(AppBrand.RELEASE_VERSION))
                 .build()
-            probeClient.executeCancellable(req).use { resp ->
+            client.executeCancellable(req).use { resp ->
                 if (resp.isSuccessful) {
                     val obj = JSONObject(readBodyCapped(resp).ifEmpty { "{}" })
                     val cc = obj.optString("country_code").trim().uppercase(Locale.ROOT).ifBlank { null }
@@ -237,7 +259,7 @@ object PulseEngine {
                 .url("https://api.ip.sb/geoip")
                 .header("User-Agent", AppBrand.userAgent(AppBrand.RELEASE_VERSION))
                 .build()
-            probeClient.executeCancellable(req).use { resp ->
+            client.executeCancellable(req).use { resp ->
                 if (resp.isSuccessful) {
                     val obj = JSONObject(readBodyCapped(resp).ifEmpty { "{}" })
                     val cc = obj.optString("country_code").trim().uppercase(Locale.ROOT).ifBlank { null }
@@ -256,6 +278,7 @@ object PulseEngine {
     }
 
     private suspend fun measurePingJitterLoss(
+        client: OkHttpClient,
         isBaseline: Boolean,
         isRu: Boolean,
     ): Triple<Int?, Int?, Int> {
@@ -267,7 +290,7 @@ object PulseEngine {
         // Discard first cold DNS + TLS handshake so keep-alive probes measure true RTT
         try {
             val warm = Request.Builder().url(url).head().build()
-            probeClient.executeCancellable(warm).use { }
+            client.executeCancellable(warm).use { }
         } catch (c: CancellationException) {
             throw c
         } catch (_: Throwable) {
@@ -278,7 +301,7 @@ object PulseEngine {
             val start = System.nanoTime()
             val ok = try {
                 val req = Request.Builder().url(url).head().build()
-                probeClient.executeCancellable(req).use { it.code in 200..399 || it.code == 405 }
+                client.executeCancellable(req).use { it.code in 200..399 || it.code == 405 }
             } catch (c: CancellationException) {
                 throw c
             } catch (_: Throwable) {
@@ -306,12 +329,12 @@ object PulseEngine {
         return Triple(avg, jitter, lossPct)
     }
 
-    private suspend fun downloadStreamBytes(url: String, deadlineNs: Long): Long = try {
+    private suspend fun downloadStreamBytes(client: OkHttpClient, url: String, deadlineNs: Long): Long = try {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", AppBrand.userAgent(AppBrand.RELEASE_VERSION))
             .build()
-        speedClient.executeCancellable(req).use { resp ->
+        client.executeCancellable(req).use { resp ->
             if (!resp.isSuccessful) return 0L
             val stream = resp.body?.byteStream() ?: return 0L
             val buf = ByteArray(32 * 1024)
@@ -331,12 +354,12 @@ object PulseEngine {
         0L
     }
 
-    private suspend fun downloadParallelMbps(urls: List<String>): Double? = coroutineScope {
+    private suspend fun downloadParallelMbps(client: OkHttpClient, urls: List<String>): Double? = coroutineScope {
         for (url in urls) {
             val start = System.nanoTime()
             val deadline = start + 2_500_000_000L
             val bytesList = (0 until 3).map {
-                async(Dispatchers.IO) { downloadStreamBytes(url, deadline) }
+                async(Dispatchers.IO) { downloadStreamBytes(client, url, deadline) }
             }.awaitAll()
             val total = bytesList.sum()
             if (total >= 32_768L) {
@@ -348,9 +371,10 @@ object PulseEngine {
         null
     }
 
-    private suspend fun measureDownloadMbps(isBaseline: Boolean, isRu: Boolean): Double? {
+    private suspend fun measureDownloadMbps(client: OkHttpClient, isBaseline: Boolean, isRu: Boolean): Double? {
         return if (isBaseline && isRu) {
             downloadParallelMbps(
+                client,
                 listOf(
                     "https://mirror.yandex.ru/debian/ls-lR.gz",
                     "https://speedtest.selectel.ru/10MB",
@@ -359,6 +383,7 @@ object PulseEngine {
             )
         } else {
             downloadParallelMbps(
+                client,
                 listOf(
                     "https://speed.cloudflare.com/__down?bytes=10000000",
                     "https://mirror.yandex.ru/debian/ls-lR.gz",
@@ -367,14 +392,14 @@ object PulseEngine {
         }
     }
 
-    private suspend fun uploadStreamBytes(url: String, payloadSize: Int): Long = try {
+    private suspend fun uploadStreamBytes(client: OkHttpClient, url: String, payloadSize: Int): Long = try {
         val payload = ByteArray(payloadSize) { 'A'.code.toByte() }
         val req = Request.Builder()
             .url(url)
             .post(payload.toRequestBody("application/octet-stream".toMediaType()))
             .header("User-Agent", AppBrand.userAgent(AppBrand.RELEASE_VERSION))
             .build()
-        speedClient.executeCancellable(req).use { resp ->
+        client.executeCancellable(req).use { resp ->
             if (resp.isSuccessful) payload.size.toLong() else 0L
         }
     } catch (c: CancellationException) {
@@ -383,12 +408,12 @@ object PulseEngine {
         0L
     }
 
-    private suspend fun measureUploadMbps(): Double? = coroutineScope {
+    private suspend fun measureUploadMbps(client: OkHttpClient): Double? = coroutineScope {
         val payloadBytes = 1024 * 1024
         for (url in listOf("https://speed.cloudflare.com/__up")) {
             val start = System.nanoTime()
             val sent = (0 until 2).map {
-                async(Dispatchers.IO) { uploadStreamBytes(url, payloadBytes) }
+                async(Dispatchers.IO) { uploadStreamBytes(client, url, payloadBytes) }
             }.awaitAll().sum()
             if (sent > 0L) {
                 val secs = ((System.nanoTime() - start) / 1_000_000_000.0).coerceAtLeast(0.08)
@@ -399,7 +424,13 @@ object PulseEngine {
         null
     }
 
-    private suspend fun checkHttpService(id: String, label: String, cat: String, url: String): ServiceCheck {
+    private suspend fun checkHttpService(
+        client: OkHttpClient,
+        id: String,
+        label: String,
+        cat: String,
+        url: String,
+    ): ServiceCheck {
         val start = System.nanoTime()
         return try {
             val req = Request.Builder()
@@ -407,7 +438,7 @@ object PulseEngine {
                 .header("User-Agent", AppBrand.userAgent(AppBrand.RELEASE_VERSION))
                 .get()
                 .build()
-            probeClient.executeCancellable(req).use { resp ->
+            client.executeCancellable(req).use { resp ->
                 val ok = isReachableHttpCode(resp.code)
                 val ms = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
                 ServiceCheck(
@@ -528,12 +559,12 @@ object PulseEngine {
         }
     }.getOrNull()
 
-    private suspend fun fetchIpFromEndpoint(url: String): String? = try {
+    private suspend fun fetchIpFromEndpoint(client: OkHttpClient, url: String): String? = try {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", AppBrand.userAgent(AppBrand.RELEASE_VERSION))
             .build()
-        probeClient.executeCancellable(req).use { resp ->
+        client.executeCancellable(req).use { resp ->
             if (!resp.isSuccessful) return null
             val obj = JSONObject(readBodyCapped(resp).ifEmpty { "{}" })
             obj.optString("ip").trim().takeIf { it.isNotEmpty() }
@@ -544,26 +575,48 @@ object PulseEngine {
         null
     }
 
-    /** Runs a standalone leak audit (IPv4/IPv6 egress, raw RFC 5389 STUN UDP probe, DNS check, service matrix). */
-    suspend fun runLeakAudit(isConnected: Boolean): LeakAuditResult = withContext(Dispatchers.IO) {
-        val ipv4Def = async { fetchIpFromEndpoint("https://api.ipify.org?format=json") }
-        val ipv6Def = async { fetchIpFromEndpoint("https://api6.ipify.org?format=json") }
-        val stunCfDef = async { queryStunServer("stun.cloudflare.com", 3478) }
-        val stunGDef = async { queryStunServer("stun.l.google.com", 19302) }
-        val servicesDef = async { checkAllServices() }
+    /** Runs a standalone leak audit (IPv4/IPv6 egress, DNS check, service matrix).
+     *  When connected via HTTP tunnel proxy, raw direct UDP STUN is skipped so the
+     *  app never leaks the real ISP IP outside the VPN interface.
+     */
+    suspend fun runLeakAudit(
+        isConnected: Boolean,
+        tunnelProxy: TunnelProxyConfig? = null,
+    ): LeakAuditResult = withContext(Dispatchers.IO) {
+        val activeClient = clientFor(probeClient, tunnelProxy)
+        val allowDirectStun = shouldRunDirectStun(isConnected, tunnelProxy)
+
+        val ipv4Def = async { fetchIpFromEndpoint(activeClient, "https://api.ipify.org?format=json") }
+        val ipv6Def = async { fetchIpFromEndpoint(activeClient, "https://api6.ipify.org?format=json") }
+        val stunCfDef = if (allowDirectStun && !isConnected) async { queryStunServer("stun.cloudflare.com", 3478) } else null
+        val stunGDef = if (allowDirectStun && !isConnected) async { queryStunServer("stun.l.google.com", 19302) } else null
+        val servicesDef = async { checkAllServices(activeClient, allowDirectTcpFallback = (tunnelProxy == null)) }
 
         val ipv4 = ipv4Def.await()
         val ipv6 = ipv6Def.await()
-        val stunIps = listOfNotNull(stunCfDef.await(), stunGDef.await()).distinct()
+        val stunIps = if (stunCfDef != null || stunGDef != null) {
+            listOfNotNull(stunCfDef?.await(), stunGDef?.await()).distinct()
+        } else {
+            emptyList()
+        }
+        val stunNote = when {
+            isConnected && tunnelProxy != null ->
+                "STUN UDP пропущен: проверка идёт через HTTP-прокси туннеля (прямой UDP отключён для защиты IP)."
+            isConnected && tunnelProxy == null ->
+                "Локальный прокси туннеля недоступен — прямой STUN UDP пропущен."
+            else -> null
+        }
         val services = servicesDef.await()
 
         val knownEgress = setOfNotNull(ipv4, ipv6)
         val hasStunMismatch = isConnected && knownEgress.isNotEmpty() && stunIps.any { it !in knownEgress }
-        val dnsLeakWarning = isConnected && ((ipv4 == null && stunIps.isNotEmpty()) || (ipv4 != null && stunIps.isEmpty()))
+        val dnsLeakWarning = isConnected && stunNote == null &&
+            ((ipv4 == null && stunIps.isNotEmpty()) || (ipv4 != null && stunIps.isEmpty()))
         LeakAuditResult(
             ipv4 = ipv4,
             ipv6 = ipv6,
             stunIps = stunIps,
+            stunNote = stunNote,
             hasLeak = hasStunMismatch,
             dnsLeakWarning = dnsLeakWarning,
             services = services,
@@ -571,21 +624,27 @@ object PulseEngine {
         )
     }
 
-    private suspend fun checkAllServices(): List<ServiceCheck> = coroutineScope {
+    private suspend fun checkAllServices(
+        client: OkHttpClient,
+        allowDirectTcpFallback: Boolean,
+    ): List<ServiceCheck> = coroutineScope {
         listOf(
-            async(Dispatchers.IO) { checkHttpService("gosuslugi", "Госуслуги", "ru", "https://esia.gosuslugi.ru/") },
-            async(Dispatchers.IO) { checkHttpService("yandex", "Яндекс", "ru", "https://ya.ru/generate_204") },
-            async(Dispatchers.IO) { checkHttpService("vk", "VK", "ru", "https://vk.com/") },
-            async(Dispatchers.IO) { checkHttpService("youtube", "YouTube", "global", "https://www.youtube.com/generate_204") },
-            async(Dispatchers.IO) { checkHttpService("discord", "Discord", "global", "https://discord.com/api/v10/gateway") },
-            async(Dispatchers.IO) { checkHttpService("github", "GitHub", "global", "https://api.github.com/") },
-            async(Dispatchers.IO) { checkTelegram() },
+            async(Dispatchers.IO) { checkHttpService(client, "gosuslugi", "Госуслуги", "ru", "https://esia.gosuslugi.ru/") },
+            async(Dispatchers.IO) { checkHttpService(client, "yandex", "Яндекс", "ru", "https://ya.ru/generate_204") },
+            async(Dispatchers.IO) { checkHttpService(client, "vk", "VK", "ru", "https://vk.com/") },
+            async(Dispatchers.IO) { checkHttpService(client, "youtube", "YouTube", "global", "https://www.youtube.com/generate_204") },
+            async(Dispatchers.IO) { checkHttpService(client, "discord", "Discord", "global", "https://discord.com/api/v10/gateway") },
+            async(Dispatchers.IO) { checkHttpService(client, "github", "GitHub", "global", "https://api.github.com/") },
+            async(Dispatchers.IO) { checkTelegram(client, allowDirectTcpFallback) },
         ).awaitAll()
     }
 
-    private suspend fun checkTelegram(): ServiceCheck {
-        val web = checkHttpService("telegram", "Telegram", "global", "https://core.telegram.org/")
-        if (web.reachable) return web
+    private suspend fun checkTelegram(
+        client: OkHttpClient,
+        allowDirectTcpFallback: Boolean,
+    ): ServiceCheck {
+        val web = checkHttpService(client, "telegram", "Telegram", "global", "https://core.telegram.org/")
+        if (web.reachable || !allowDirectTcpFallback) return web
         coroutineContext.ensureActive()
         val start = System.nanoTime()
         val sock = Socket()

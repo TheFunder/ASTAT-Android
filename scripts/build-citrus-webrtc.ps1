@@ -46,6 +46,7 @@ try {
         $env:GOARCH = $cfg.GOARCH
         if ($cfg.GOARM -ne "") { $env:GOARM = $cfg.GOARM } else { Remove-Item Env:GOARM -ErrorAction SilentlyContinue }
         $env:CC = Join-Path $Toolchain $cfg.CC
+        $env:CGO_LDFLAGS = "-Wl,-z,max-page-size=16384"
 
         go build -buildmode=c-shared -tags "foss,with_gvisor,cmfa" -trimpath `
             -ldflags="-s -w -checklinkname=0 -X 'github.com/metacubex/mihomo/constant.Version=v1.0.0-beta.5-webrtc'" `
@@ -61,6 +62,6 @@ try {
 }
 finally {
     Pop-Location
-    Remove-Item Env:GOARM -ErrorAction SilentlyContinue
+    Remove-Item Env:GOARM, Env:CGO_LDFLAGS -ErrorAction SilentlyContinue
 }
 Write-Host "Done building native WebRTC libclash.so!"

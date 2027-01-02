@@ -8,6 +8,8 @@
 -keep class app.astat.android.update.UpdateInstallReceiver { *; }
 -keep class app.astat.android.vpn.RelayVpnService { *; }
 -keep class app.astat.android.vpn.RelayTileService { *; }
+-keep class com.remontyash.relay.vpn.RelayVpnService { *; }
+-keep class com.remontyash.relay.vpn.RelayTileService { *; }
 -keep class app.astat.android.vpn.TurnBridgeStatus { *; }
 -keep class app.astat.android.migration.MigrationExportProvider { *; }
 # Bound to prebuilt libvkturn.so JNI symbols

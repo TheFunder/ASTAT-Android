@@ -10,12 +10,17 @@ import android.os.Build
 import android.provider.Settings
 import app.astat.android.BuildConfig
 import app.astat.android.core.AppBrand
+import app.astat.android.core.HealthHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,6 +35,8 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.coroutineContext
 
 data class UpdateInfo(
     val version: String,
@@ -56,9 +63,14 @@ data class SignedUpdateManifest(
 sealed class UpdateState {
     data object Idle : UpdateState()
     data object Checking : UpdateState()
+    data class Available(val info: UpdateInfo, val isMetered: Boolean) : UpdateState()
     data class Downloading(val version: String, val progress: Float) : UpdateState()
     data class Installing(val version: String) : UpdateState()
-    data class Failed(val message: String, val info: UpdateInfo?) : UpdateState()
+    data class Failed(
+        val message: String,
+        val info: UpdateInfo?,
+        val needsInstallPermission: Boolean = false,
+    ) : UpdateState()
 }
 
 /** Парсинг и сравнение версий вида `v2.1.1` / `2.1.1-debug`. */
@@ -140,7 +152,15 @@ object AppUpdater {
     @Volatile
     private var lastUpdateInfo: UpdateInfo? = null
 
+    private val activeJob = AtomicReference<Job?>(null)
+    private val activeCall = AtomicReference<Call?>(null)
+    private val downloadCancelled = AtomicBoolean(false)
     private val pendingSessionId = AtomicInteger(-1)
+
+    internal fun shouldAutoDownload(isUnmetered: Boolean): Boolean = isUnmetered
+
+    internal fun shouldCancelOnDismiss(state: UpdateState): Boolean =
+        state is UpdateState.Failed || state is UpdateState.Available
 
     internal fun expectedSessionId(): Int = pendingSessionId.get()
 
@@ -295,7 +315,13 @@ object AppUpdater {
             if (acceptHeader != null) {
                 reqBuilder.header("Accept", acceptHeader)
             }
-            val resp = client.newCall(reqBuilder.build()).execute()
+            val call = client.newCall(reqBuilder.build())
+            activeCall.set(call)
+            val resp = try {
+                call.execute()
+            } finally {
+                activeCall.compareAndSet(call, null)
+            }
             if (resp.code in listOf(301, 302, 303, 307, 308)) {
                 val location = resp.header("Location")
                 val resolved = if (!location.isNullOrBlank()) {
@@ -361,7 +387,8 @@ object AppUpdater {
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         try {
-            scope.launch {
+            downloadCancelled.set(false)
+            val job = scope.launch {
                 try {
                     _state.value = UpdateState.Checking
                     _lastStatus.value = "Проверка обновлений..."
@@ -386,22 +413,86 @@ object AppUpdater {
                         _state.value = if (showUpToDate) UpdateState.Failed(msg, info) else UpdateState.Idle
                         return@launch
                     }
+                    lastUpdateInfo = info
+                    val isUnmetered = HealthHelper.isNetworkUnmetered(app)
+                    if (!shouldAutoDownload(isUnmetered)) {
+                        _lastStatus.value = "Доступна версия v${info.version} (ожидает подтверждения на мобильной сети)"
+                        _state.value = UpdateState.Available(info, isMetered = true)
+                        return@launch
+                    }
                     _lastStatus.value = "Найдена версия v${info.version}"
                     downloadAndInstall(app, info, prefs)
+                } catch (_: CancellationException) {
+                    _lastStatus.value = "Загрузка отменена"
+                    _state.value = UpdateState.Idle
                 } catch (e: SecurityException) {
                     val msg = e.message ?: "Ошибка проверки подписи обновления"
                     _lastStatus.value = msg
                     _state.value = if (showUpToDate) UpdateState.Failed(msg, null) else UpdateState.Idle
                 } catch (_: Exception) {
-                    _lastStatus.value = if (showUpToDate) "Ошибка при проверке обновлений" else "Проверка при запуске включена"
-                    _state.value = UpdateState.Idle
+                    if (downloadCancelled.get()) {
+                        _lastStatus.value = "Загрузка отменена"
+                        _state.value = UpdateState.Idle
+                    } else {
+                        _lastStatus.value = if (showUpToDate) "Ошибка при проверке обновлений" else "Проверка при запуске включена"
+                        _state.value = UpdateState.Idle
+                    }
                 } finally {
+                    activeCall.getAndSet(null)?.cancel()
+                    activeJob.set(null)
                     busy.set(false)
                 }
             }
+            activeJob.set(job)
         } catch (t: Throwable) {
             busy.set(false)
             throw t
+        }
+    }
+
+    fun confirmDownload(context: Context) {
+        val info = (state.value as? UpdateState.Available)?.info ?: lastUpdateInfo ?: return
+        if (!busy.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        downloadCancelled.set(false)
+        try {
+            val job = scope.launch {
+                try {
+                    downloadAndInstall(app, info, prefs)
+                } catch (_: CancellationException) {
+                    _lastStatus.value = "Загрузка отменена"
+                    _state.value = UpdateState.Idle
+                } finally {
+                    activeCall.getAndSet(null)?.cancel()
+                    activeJob.set(null)
+                    busy.set(false)
+                }
+            }
+            activeJob.set(job)
+        } catch (t: Throwable) {
+            busy.set(false)
+            throw t
+        }
+    }
+
+    fun cancelDownload() {
+        downloadCancelled.set(true)
+        activeCall.getAndSet(null)?.cancel()
+        activeJob.getAndSet(null)?.cancel()
+        if (state.value is UpdateState.Downloading || state.value is UpdateState.Checking) {
+            _state.value = UpdateState.Idle
+            _lastStatus.value = "Загрузка отменена"
+        }
+    }
+
+    fun openInstallPermissionSettings(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
         }
     }
 
@@ -414,14 +505,21 @@ object AppUpdater {
         if (!busy.compareAndSet(false, true)) return
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        downloadCancelled.set(false)
         try {
-            scope.launch {
+            val job = scope.launch {
                 try {
                     downloadAndInstall(app, info, prefs)
+                } catch (_: CancellationException) {
+                    _lastStatus.value = "Загрузка отменена"
+                    _state.value = UpdateState.Idle
                 } finally {
+                    activeCall.getAndSet(null)?.cancel()
+                    activeJob.set(null)
                     busy.set(false)
                 }
             }
+            activeJob.set(job)
         } catch (t: Throwable) {
             busy.set(false)
             throw t
@@ -429,7 +527,7 @@ object AppUpdater {
     }
 
     fun dismiss() {
-        if (state.value is UpdateState.Failed) _state.value = UpdateState.Idle
+        if (shouldCancelOnDismiss(state.value)) _state.value = UpdateState.Idle
     }
 
     internal fun reportFailure(message: String) {
@@ -537,7 +635,7 @@ object AppUpdater {
         }
     }
 
-    private fun downloadAndInstall(
+    private suspend fun downloadAndInstall(
         context: Context,
         info: UpdateInfo,
         prefs: android.content.SharedPreferences,
@@ -593,6 +691,10 @@ object AppUpdater {
                         FileOutputStream(part).use { out ->
                             val buf = ByteArray(128 * 1024)
                             while (true) {
+                                coroutineContext.ensureActive()
+                                if (downloadCancelled.get()) {
+                                    throw CancellationException("Download cancelled")
+                                }
                                 val n = input.read(buf)
                                 if (n < 0) break
                                 done += n
@@ -646,18 +748,22 @@ object AppUpdater {
             val pm = context.packageManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pm.canRequestPackageInstalls()) {
                 _state.value = UpdateState.Failed(
-                    "Разрешите «Установку неизвестных приложений» для ${AppBrand.NAME}, затем нажмите «Повторить».",
-                    info,
-                )
-                context.startActivity(
-                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    message = "Разрешите «Установку неизвестных приложений» для ${AppBrand.NAME}, затем нажмите «Повторить».",
+                    info = info,
+                    needsInstallPermission = true,
                 )
                 return
             }
             install(context, file, info, expectedSha)
+        } catch (c: CancellationException) {
+            throw c
         } catch (e: Exception) {
-            _state.value = UpdateState.Failed("Не удалось обновиться: ${e.message ?: e.javaClass.simpleName}", info)
+            if (downloadCancelled.get()) {
+                _state.value = UpdateState.Idle
+                _lastStatus.value = "Загрузка отменена"
+            } else {
+                _state.value = UpdateState.Failed("Не удалось обновиться: ${e.message ?: e.javaClass.simpleName}", info)
+            }
         } finally {
             if (!renamed && part.exists()) {
                 part.delete()

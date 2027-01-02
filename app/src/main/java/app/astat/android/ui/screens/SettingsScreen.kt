@@ -3,6 +3,7 @@ package app.astat.android.ui.screens
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -1147,6 +1148,24 @@ fun SettingsScreen(
                                         Icon(Icons.Default.VpnLock, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("Открыть настройки VPN", fontFamily = GolosFamily, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        Spacer(Modifier.height(6.dp))
+                                        OutlinedButton(
+                                            onClick = {
+                                                haptics.tap(view)
+                                                app.astat.android.vpn.RelayTileService.requestAddQsTile(context)
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                "Добавить плитку в шторку",
+                                                fontFamily = GolosFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.accent,
+                                            )
+                                        }
                                     }
                                 }
                             }

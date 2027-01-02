@@ -235,6 +235,7 @@ data class LeakAuditResult(
     val ipv4: String? = null,
     val ipv6: String? = null,
     val stunIps: List<String> = emptyList(),
+    val stunNote: String? = null,
     val hasLeak: Boolean = false,
     val dnsLeakWarning: Boolean = false,
     val services: List<app.astat.android.core.ServiceCheck> = emptyList(),

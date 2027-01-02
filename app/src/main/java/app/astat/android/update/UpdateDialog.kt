@@ -28,10 +28,14 @@ import app.astat.android.ui.theme.UnboundedFamily
 
 @Composable
 fun UpdateDialog(state: UpdateState) {
-    if (state !is UpdateState.Downloading && state !is UpdateState.Installing && state !is UpdateState.Failed) return
+    if (state !is UpdateState.Available &&
+        state !is UpdateState.Downloading &&
+        state !is UpdateState.Installing &&
+        state !is UpdateState.Failed
+    ) return
     val colors = LocalRelayColors.current
     val context = LocalContext.current
-    val dismissable = state is UpdateState.Failed
+    val dismissable = state is UpdateState.Failed || state is UpdateState.Available
 
     Dialog(
         onDismissRequest = { if (dismissable) AppUpdater.dismiss() },
@@ -55,6 +59,38 @@ fun UpdateDialog(state: UpdateState) {
                     color = colors.text1,
                 )
                 when (state) {
+                    is UpdateState.Available -> {
+                        val sizeMb = if (state.info.size > 0) {
+                            String.format(java.util.Locale.US, " (~%.1f МБ)", state.info.size / (1024.0 * 1024.0))
+                        } else ""
+                        val netNote = if (state.isMetered) {
+                            " Сейчас используется мобильная / лимитная сеть — подтвердите загрузку."
+                        } else ""
+                        Text(
+                            "Доступна версия v${state.info.version}$sizeMb.$netNote",
+                            fontFamily = GolosFamily,
+                            fontSize = 13.sp,
+                            color = colors.text2,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
+                        ) {
+                            TextButton(onClick = { AppUpdater.dismiss() }, shape = RoundedCornerShape(8.dp)) {
+                                Text("Позже", color = colors.text2, maxLines = 1)
+                            }
+                            Button(
+                                onClick = { AppUpdater.confirmDownload(context) },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accent,
+                                    contentColor = colors.onAccent,
+                                ),
+                            ) {
+                                Text("Скачать", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
                     is UpdateState.Downloading -> {
                         Text(
                             "Загружается версия ${state.version}… ${(state.progress * 100).toInt()}%",
@@ -69,6 +105,17 @@ fun UpdateDialog(state: UpdateState) {
                             color = colors.accent,
                             trackColor = colors.control,
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(
+                                onClick = { AppUpdater.cancelDownload() },
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text("Отмена", color = colors.text2, maxLines = 1)
+                            }
+                        }
                     }
                     is UpdateState.Installing -> {
                         Text(
@@ -89,6 +136,14 @@ fun UpdateDialog(state: UpdateState) {
                         ) {
                             TextButton(onClick = { AppUpdater.dismiss() }, shape = RoundedCornerShape(8.dp)) {
                                 Text("Позже", color = colors.text2, maxLines = 1)
+                            }
+                            if (state.needsInstallPermission) {
+                                TextButton(
+                                    onClick = { AppUpdater.openInstallPermissionSettings(context) },
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
+                                    Text("Разрешить", color = colors.accent, maxLines = 1)
+                                }
                             }
                             Button(
                                 onClick = { AppUpdater.retry(context) },

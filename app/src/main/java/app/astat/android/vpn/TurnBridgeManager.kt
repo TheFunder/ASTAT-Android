@@ -134,12 +134,9 @@ object TurnBridgeManager {
                         val net = activeNetwork
                         if (net != null) {
                             runCatching {
-                                val pfd = android.os.ParcelFileDescriptor.fromFd(fd)
-                                try {
+                                // fromFd() dups the fd, so closing pfd releases only the duplicate and leaves Go's fd intact.
+                                android.os.ParcelFileDescriptor.fromFd(fd).use { pfd ->
                                     net.bindSocket(pfd.fileDescriptor)
-                                } finally {
-                                    // Do NOT close the underlying fd owned by Go!
-                                    pfd.detachFd()
                                 }
                             }
                         }
@@ -225,8 +222,10 @@ object TurnBridgeManager {
 
     fun notifyNetworkChange(network: Network?) {
         activeNetwork = network
-        if (activePort > 0) {
-            runCatching { TurnNativeBridge.nativeNotifyNetworkChange() }
+        synchronized(nativeLock) {
+            if (activePort > 0) {
+                runCatching { TurnNativeBridge.nativeNotifyNetworkChange() }
+            }
         }
     }
 

@@ -1,11 +1,11 @@
-# ASTAT `7.0.0` для Android
+# ASTAT `7.0.1` для Android
 
 <p align="center">
   <strong>Оптический Relay-клиент «Prism» для Android с интерфейсом Liquid Glass 2.0 (AGSL) и нативным ядром Citrus</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-7.0.0%20Prism-38BDF8?style=flat-square" alt="Version 7.0.0 Prism" />
+  <img src="https://img.shields.io/badge/Version-7.0.1%20Prism-38BDF8?style=flat-square" alt="Version 7.0.1 Prism" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-34D399?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin%20%2B%20Compose-AGSL%20%2B%20R8-2563EB?style=flat-square" alt="Kotlin Compose AGSL" />
   <img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" alt="MIT License" />
@@ -16,11 +16,18 @@
 **ASTAT для Android** — мобильный клиент в едином оптическом стиле с [десктопной версией ASTAT](https://github.com/TheFunder/ASTAT), построенный на ядре **Citrus (`citrus-core` JNI + `sing-tun`)** и аппаратном интерфейсе **Jetpack Compose + AGSL**.
 
 > [!IMPORTANT]
-> Релиз **`7.0.0` («Prism»)** переводит внутренние пакеты на `app.astat.android` (`namespace`, `AstatApp`, `Theme.Astat`, `astat_vpn`), сохраняя `applicationId = "com.remontyash.relay"`, релизную подпись и зашифрованный формат хранилища (`versionCode = 70000..70003` по ABI), поэтому устанавливается поверх `6.3.1` без потери подписок, серверов и правил Split-Tunneling. Включён read-only `MigrationExportProvider` (с `signature`-разрешением и проверкой SHA-256 сертификата) для будущего перехода на новый пакет `app.astat.android`.
+> Релиз **`7.0.1` («Prism» Hotfix)** исправляет непрерывность QS-плитки и Always-On VPN при обновлении с `6.3.1`, устраняет утечку FD в `TurnBridgeManager`, изолирует `PulseEngine` / `LeakAudit` через локальный прокси туннеля, включает сжатие нативных библиотек (`useLegacyPackaging = true`, резкое уменьшение размера APK) и улучшает энергопотребление (`versionCode = 70100..70103` по ABI). `applicationId = "com.remontyash.relay"` сохранён для бесшовного обновления без потери данных.
 
 ---
 
-## Что нового в `v7.0.0` «Prism»
+## Что нового в `v7.0.1` «Prism» (Hotfix)
+
+- **Совместимость QS-плитки и Always-On VPN с `v6.3.1`:** восстановлены стаб-классы `com.remontyash.relay.vpn.RelayTileService` (единственный `QS_TILE` в манифесте — без дублей), `com.remontyash.relay.vpn.RelayVpnService` и `<activity-alias>` для `com.remontyash.relay.MainActivity`. На Android 13+ добавлена кнопка **«Добавить плитку в шторку»** в настройках.
+- **Уменьшение размера APK:** включён `jniLibs { useLegacyPackaging = true }` и флаг `-Wl,-z,max-page-size=16384` в `scripts/build-citrus-webrtc.ps1`.
+- **Безопасность и точность:** `PulseEngine` и `LeakAudit` идут через активный loopback-прокси туннеля (без прямых UDP STUN / TCP утечек ISP IP), исправлена утечка FD и блокировка `nativeNotifyNetworkChange()` в `TurnBridgeManager`.
+- **Стабильность и батарея:** пауза фоновой телеметрии при выключенном экране, атомарная запись `config.yaml` под `FILE_LOCK`, защита `connectSelected()` от рестарта активного туннеля, подтверждение загрузки обновлений на мобильной сети + кнопка **«Отмена»** + без `startActivity` на IO-потоке, лимит `HealthProbePool` до `4–6` соединений, честный `nameserver-policy` и `MTU = 1280` для Aetheria/WebRTC внутри `AUTO`.
+
+## Предыдущий релиз `v7.0.0` «Prism»
 
 - **Балансировщик `AUTO` по умолчанию и 5 целей (`AutoGoal`):** `Быстрый`, `Стабильный`, `Игры`, `Стриминг`, `Баланс` (`url-test` / `fallback` / `load-balance`, `unified-delay: true`, `lazy: false` при активном VPN; `vkturn` изолирован).
 - **Умный автотест (`HealthProbePool`):** до 8 воркеров с `1.5с` silent-release при отсутствии живых серверов, явные состояния `NodeHealth` (`Untested`, `Testing`, `Alive`, `Cached`, `Dead`), сводка «X / Y живых · Z не отвечают · W тест…», прогресс-бар, фильтры `Все` / `Живые` / `Скрыть мёртвые`, 4-полосный индикатор и блокировка порядка `_pinned`.
@@ -60,10 +67,10 @@
 
 | Файл | Архитектура | `versionCode` |
 |---|---|---:|
-| `ASTAT-7.0.0-arm64-v8a-release.apk` | Современные смартфоны (ARM64) | `70003` |
-| `ASTAT-7.0.0-x86_64-release.apk` | Эмуляторы / x86_64 | `70002` |
-| `ASTAT-7.0.0-armeabi-v7a-release.apk` | Старые устройства (ARMv7) | `70001` |
-| `ASTAT-7.0.0-universal-release.apk` | Универсальный APK | `70000` |
+| `ASTAT-7.0.1-arm64-v8a-release.apk` | Современные смартфоны (ARM64) | `70103` |
+| `ASTAT-7.0.1-x86_64-release.apk` | Эмуляторы / x86_64 | `70102` |
+| `ASTAT-7.0.1-armeabi-v7a-release.apk` | Старые устройства (ARMv7) | `70101` |
+| `ASTAT-7.0.1-universal-release.apk` | Универсальный APK | `70100` |
 
 ---
 

@@ -9,8 +9,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-val appVersionName = "7.0.0"
-val appBaseVersionCode = 70000
+val appVersionName = "7.0.1"
+val appBaseVersionCode = 70100
 
 val abiVersionCodes = mapOf(
     "armeabi-v7a" to 1,
@@ -114,7 +114,7 @@ android {
             excludes += "/META-INF/versions/**/OSGI-INF/MANIFEST.MF"
         }
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
     }
 }

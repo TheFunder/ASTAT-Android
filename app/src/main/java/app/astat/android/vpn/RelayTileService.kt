@@ -2,6 +2,9 @@ package app.astat.android.vpn
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.VpnService
@@ -22,7 +25,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
 
-class RelayTileService : TileService() {
+open class RelayTileService : TileService() {
     private val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var collectJob: Job? = null
 
@@ -173,5 +176,31 @@ class RelayTileService : TileService() {
             }
         }
         tile.updateTile()
+    }
+
+    companion object {
+        const val REQUEST_ADD_RESULT_ADDED = StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED
+        const val REQUEST_ADD_RESULT_ALREADY_ADDED = StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED
+
+        /**
+         * Requests Android 13+ (API 33+) system prompt to pin the legacy-compatible
+         * `com.remontyash.relay.vpn.RelayTileService` QS tile in one tap.
+         */
+        fun requestAddQsTile(context: Context, onResult: (Int) -> Unit = {}) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+            val sbm = context.getSystemService(StatusBarManager::class.java) ?: return
+            val component = ComponentName(context, com.remontyash.relay.vpn.RelayTileService::class.java)
+            val icon = Icon.createWithResource(context, R.drawable.ic_qs_relay)
+            runCatching {
+                sbm.requestAddTileService(
+                    component,
+                    context.getString(R.string.app_name),
+                    icon,
+                    ContextCompat.getMainExecutor(context),
+                ) { resultCode ->
+                    onResult(resultCode)
+                }
+            }
+        }
     }
 }

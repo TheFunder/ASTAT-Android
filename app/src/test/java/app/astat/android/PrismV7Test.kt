@@ -51,15 +51,16 @@ class PrismV7Test {
         )
 
     @Test
-    fun versionAndGradleVersionCodeMatchPrism700() {
-        assertEquals("7.0.0", AppBrand.RELEASE_VERSION)
+    fun versionAndGradleVersionCodeMatchPrism701() {
+        assertEquals("7.0.1", AppBrand.RELEASE_VERSION)
         assertEquals("Prism", AppBrand.RELEASE_CODENAME)
 
         val gradleFile = listOf(File("build.gradle.kts"), File("app/build.gradle.kts")).firstOrNull { it.isFile }
         assertNotNull("Expected app/build.gradle.kts", gradleFile)
         val txt = gradleFile!!.readText()
-        assertTrue(txt.contains("val appVersionName = \"7.0.0\""))
-        assertTrue(txt.contains("val appBaseVersionCode = 70000"))
+        assertTrue(txt.contains("val appVersionName = \"7.0.1\""))
+        assertTrue(txt.contains("val appBaseVersionCode = 70100"))
+        assertTrue(txt.contains("useLegacyPackaging = true"))
     }
 
     @Test

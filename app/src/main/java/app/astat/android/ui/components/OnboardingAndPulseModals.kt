@@ -847,6 +847,16 @@ private fun LeakAuditSection(
                 value = if (audit.stunIps.isEmpty()) "—" else audit.stunIps.joinToString(", "),
                 modifier = Modifier.fillMaxWidth(),
             )
+            audit.stunNote?.takeIf { it.isNotBlank() }?.let { note ->
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = note,
+                    fontFamily = GolosFamily,
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp,
+                    color = colors.textMuted,
+                )
+            }
             if (audit.services.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 FlowRow(

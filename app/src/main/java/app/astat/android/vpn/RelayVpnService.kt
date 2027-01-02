@@ -5,9 +5,11 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
@@ -18,6 +20,7 @@ import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -92,7 +95,7 @@ data class RelayRuntimeState(
     val killSwitchGuardActive: Boolean = false,
 )
 
-class RelayVpnService : VpnService() {
+open class RelayVpnService : VpnService() {
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val runtimeMutex = Mutex()
     private val coreLock = Any()
@@ -108,6 +111,8 @@ class RelayVpnService : VpnService() {
     private var logJob: Job? = null
     private var turnNetDebounceJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var screenStateReceiver: BroadcastReceiver? = null
+    private val screenInteractive = AtomicBoolean(true)
 
     @Volatile
     private var currentUnderlyingNetwork: Network? = null
@@ -151,6 +156,7 @@ class RelayVpnService : VpnService() {
         super.onCreate()
         CitrusEngine.init(this)
         ensureNotificationChannel()
+        registerScreenStateReceiver()
         startLogCollector()
     }
 
@@ -333,6 +339,7 @@ class RelayVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        unregisterScreenStateReceiver()
         turnNetDebounceJob?.cancel()
         turnNetDebounceJob = null
         logJob?.cancel()
@@ -528,20 +535,17 @@ class RelayVpnService : VpnService() {
                     val localProxy = allocateLocalProxy(storedState?.settings)
                     var localProxyInjected = false
                     if (localProxy != null) {
-                        val cfgFile = File(effectiveProfileDir, "config.yaml")
-                        if (cfgFile.isFile) {
-                            runCatching {
-                                val updatedYaml = CitrusConfigBuilder.injectLocalProxyIntoYaml(
-                                    yaml = cfgFile.readText(Charsets.UTF_8),
+                        runCatching {
+                            localProxyInjected = repo.mutateActiveProfileConfig(effectiveProfileDir) { existingYaml ->
+                                CitrusConfigBuilder.injectLocalProxyIntoYaml(
+                                    yaml = existingYaml,
                                     port = localProxy.port,
                                     authEntry = "${localProxy.username}:${localProxy.password}",
                                     allowLan = localProxy.allowLan,
                                 )
-                                cfgFile.writeText(updatedYaml, Charsets.UTF_8)
-                                localProxyInjected = true
-                            }.onFailure { err ->
-                                appendLog("WARN", "Не удалось включить локальный прокси для подписок: ${err.message}")
                             }
+                        }.onFailure { err ->
+                            appendLog("WARN", "Не удалось включить локальный прокси для подписок: ${err.message}")
                         }
                     }
 
@@ -550,10 +554,14 @@ class RelayVpnService : VpnService() {
                         CitrusEngine.patchSelector("PROXY", cfg.selectedProxyName)
                     }
 
-                    val isAetheriaNode = selectedNode?.obfs?.kind.equals("webrtc", ignoreCase = true)
+                    val forcedMtu = CitrusConfigBuilder.resolveTunForcedMtu(
+                        selectedNode = selectedNode,
+                        allNodes = storedState?.nodes.orEmpty(),
+                        selectedProxyName = cfg.selectedProxyName,
+                    )
                     val fd = establishTunInterface(
                         cfg = cfg,
-                        forcedMtu = turnParams?.mtu ?: if (isAetheriaNode) 1280 else null,
+                        forcedMtu = forcedMtu,
                     )
                     // Always bind IPv6 portal/gateway into sing-tun so when ipv6=false
                     // IPv6 traffic is captured into TUN and rejected by IP-CIDR6,::/0,REJECT.
@@ -806,6 +814,43 @@ class RelayVpnService : VpnService() {
         }
     }
 
+    private fun registerScreenStateReceiver() {
+        val pm = getSystemService(PowerManager::class.java)
+        screenInteractive.set(pm?.isInteractive != false)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> screenInteractive.set(false)
+                    Intent.ACTION_SCREEN_ON -> {
+                        screenInteractive.set(true)
+                        if (tunActive.get() && _runtimeState.value.connectionState == ConnectionState.Connected) {
+                            startTelemetryLoop(sessionGeneration.get())
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                receiver,
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            screenStateReceiver = receiver
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        val receiver = screenStateReceiver ?: return
+        screenStateReceiver = null
+        runCatching { unregisterReceiver(receiver) }
+    }
+
     private fun startTelemetryLoop(loopGen: Long) {
         telemetryJob?.cancel()
         telemetryJob = serviceScope.launch {
@@ -814,6 +859,11 @@ class RelayVpnService : VpnService() {
                 sessionGeneration.get() == loopGen &&
                 _runtimeState.value.connectionState == ConnectionState.Connected
             ) {
+                if (!screenInteractive.get()) {
+                    // Pause telemetry & notification updates while screen is off to save battery.
+                    delay(30_000L)
+                    continue
+                }
                 val fg = uiForeground.get()
                 runCatching {
                     val sample = synchronized(coreLock) {
@@ -1192,7 +1242,7 @@ class RelayVpnService : VpnService() {
         runCatching {
             TileService.requestListeningState(
                 this,
-                ComponentName(this, RelayTileService::class.java),
+                ComponentName(this, com.remontyash.relay.vpn.RelayTileService::class.java),
             )
         }
     }

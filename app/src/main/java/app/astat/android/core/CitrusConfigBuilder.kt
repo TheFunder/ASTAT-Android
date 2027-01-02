@@ -259,6 +259,33 @@ object CitrusConfigBuilder {
         return "$type,$value,$action"
     }
 
+    internal fun isAetheriaWebRtcNode(node: ServerNode): Boolean {
+        if (node.obfs?.kind.equals("webrtc", ignoreCase = true)) return true
+        val raw = node.rawProxyConfigJson ?: return false
+        return runCatching {
+            val obfsEl = json.parseToJsonElement(raw).jsonObject["obfs"]
+            (obfsEl as? JsonPrimitive)?.content?.equals("webrtc", ignoreCase = true) == true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Resolves any forced TUN MTU override for the active selection.
+     * Ensures Aetheria/WebRTC MTU = 1280 clamp also applies when `AUTO` can route through a WebRTC node.
+     */
+    fun resolveTunForcedMtu(
+        selectedNode: ServerNode?,
+        allNodes: List<ServerNode>,
+        selectedProxyName: String,
+    ): Int? {
+        selectedNode?.turn?.mtu?.let { return it }
+        if (selectedNode != null && isAetheriaWebRtcNode(selectedNode)) return 1280
+        val isAutoMode = selectedProxyName.equals("AUTO", ignoreCase = true)
+        if (isAutoMode && allNodes.any { it.turn == null && isAetheriaWebRtcNode(it) }) {
+            return 1280
+        }
+        return null
+    }
+
     fun tunParamsFor(profile: PerfProfile): TunProfileParams = when (profile) {
         PerfProfile.BALANCED -> TunProfileParams(
             mtu = 1500,
@@ -481,7 +508,7 @@ object CitrusConfigBuilder {
                 if (routing == RoutingMode.ALL_EXCEPT_RU || routing == RoutingMode.RU_BLOCKED) {
                     put(
                         if (useMrsActive) "rule-set:ru-direct" else "geosite:category-ru",
-                        JsonArray(listOf("https://common.dot.dns.yandex.net/dns-query").map(::JsonPrimitive)),
+                        JsonArray(dnsServers.map(::JsonPrimitive)),
                     )
                 }
             }
